@@ -471,7 +471,14 @@ public class FFmpegPlayerEngine : IDisposable
                                     pConvertedFrame->linesize);
 
                                 byte[] frameData = new byte[videoBufferSize];
-                                Marshal.Copy((IntPtr)pConvertedFrame->data[0], frameData, 0, videoBufferSize);
+                                // FFmpeg pads each row to a 32-byte boundary, so rows can be longer than width * 4.
+                                // Copy row by row to drop the padding; otherwise the picture is skewed.
+                                int rowSize = videoWidth * 4;
+                                int sourceStride = pConvertedFrame->linesize[0];
+                                for (int row = 0; row < videoHeight; row++)
+                                {
+                                    Marshal.Copy((IntPtr)(pConvertedFrame->data[0] + row * sourceStride), frameData, row * rowSize, rowSize);
+                                }
 
                                 // Calculate the frame's Presentation Time Stamp (PTS) in seconds.
                                 double pts = 0;
