@@ -7,7 +7,7 @@
         Width="960" Height="600"
         x:Class="FFmpegPlayer.MainWindow"
         x:DataType="local:MainWindowViewModel"
-        Title="MoveStudy - FFmpeg/NAudio PoC Player"
+        Title="FFmpeg/NAudio Player"
         Background="#121212"
         WindowStartupLocation="CenterScreen">
 
@@ -20,7 +20,7 @@
                             IsVisible="{Binding !IsVideoLoaded}">
                     <PathIcon Data="M 12 2 C 6.48 2 2 6.48 2 12 C 2 17.52 6.48 22 12 22 C 17.52 22 22 17.52 22 12 C 22 6.48 17.52 2 12 2 z M 10 16.5 L 10 7.5 L 16 12 L 10 16.5 z"
                                Width="64" Height="64" Foreground="#555555" />
-                    <TextBlock Text="MoveStudy FFmpeg/NAudio PoC Player" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" HorizontalAlignment="Center" />
+                    <TextBlock Text="FFmpeg/NAudio Player" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" HorizontalAlignment="Center" />
                     <TextBlock Text="Open a video file to begin testing frame-accurate seeking" FontSize="14" Foreground="#888888" HorizontalAlignment="Center" />
                     <Button Content="Open Video File" Click="OpenButton_Click" HorizontalAlignment="Center"
                             Padding="16,8" Background="#2A2A2A" Foreground="#FFFFFF" CornerRadius="4" />
