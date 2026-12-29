@@ -10,10 +10,28 @@ using Avalonia.Threading;
 
 namespace GStreamerPlayer;
 
+/// <summary>
+/// Plays a video file with GStreamer.
+/// </summary>
+/// <remarks>
+/// GStreamer reads, decodes and synchronizes the file itself (playbin element). It gives each picture
+/// to this class through an appsink element, on its own streaming thread. The picture is copied to a bitmap,
+/// which Avalonia shows. <see cref="UpdatePosition"/> must be called regularly, because GStreamer messages
+/// are only read there.
+/// </remarks>
 public class GStreamerPlayerEngine : IDisposable
 {
+    // Releases a GStreamer object. Needed because Dispose does not do it for samples in GstSharpBundle
+    // 1.24.3-preview6, so every picture would stay in memory (8 MB each at 1080p).
+    // Check this again after an update of the package: releasing a sample twice crashes the application.
+    [DllImport("gstreamer-1.0-0.dll")]
+    private static extern void gst_mini_object_unref(IntPtr miniObject);
+
     private static bool _isInitialized;
     
+    /// <summary>
+    /// Loads GStreamer. This is needed only once in the application.
+    /// </summary>
     private static void InitializeGStreamer()
     {
         if (_isInitialized) return;
@@ -28,19 +46,48 @@ public class GStreamerPlayerEngine : IDisposable
     }
 
     private Gst.Pipeline? _pipeline;
+    // The element that delivers the pictures of the open file
     private Gst.App.AppSink? _appsink;
     private WriteableBitmap? _bitmap;
+    // The pixels of the last picture (protected by _bitmapLock). The same buffer is used for all pictures,
+    // because a new one for each picture means about 250 MB per second at 1080p.
+    private byte[] _frameData = [];
+    // Protects _bitmap: the streaming thread writes to it while the UI thread can replace or dispose it
     private readonly object _bitmapLock = new object();
     private bool _isPlaying;
     private double _durationSeconds;
     private double _positionSeconds;
     private string? _currentFilePath;
 
+    /// <summary>
+    /// Raised when a new picture was copied to the bitmap, on the streaming thread or on the UI thread.
+    /// </summary>
     public event Action<WriteableBitmap>? FrameReady;
+
+    /// <summary>
+    /// Raised with the new playback position in seconds.
+    /// </summary>
     public event Action<double>? PositionChanged;
+
+    /// <summary>
+    /// Raised with the length of the video in seconds when it is known.
+    /// </summary>
     public event Action<double>? DurationChanged;
+
+    /// <summary>
+    /// Raised with true when playback starts and with false when it pauses.
+    /// </summary>
     public event Action<bool>? PlayStateChanged;
 
+    /// <summary>
+    /// Raised with a message for the user when a file cannot be played correctly.
+    /// </summary>
+    public event Action<string>? ErrorOccurred;
+
+    /// <summary>
+    /// The bitmap with the current picture; null until the first picture of a file arrives.
+    /// The engine disposes it when another file is opened.
+    /// </summary>
     public WriteableBitmap? Bitmap
     {
         get
@@ -52,16 +99,42 @@ public class GStreamerPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// True while the video is playing.
+    /// </summary>
     public bool IsPlaying => _isPlaying;
+
+    /// <summary>
+    /// The length of the video in seconds; 0 if it is not known yet.
+    /// </summary>
     public double DurationSeconds => _durationSeconds;
+
+    /// <summary>
+    /// The last known playback position in seconds.
+    /// </summary>
     public double PositionSeconds => _positionSeconds;
+
+    /// <summary>
+    /// The full path of the open file; null if no file was opened.
+    /// </summary>
     public string? CurrentFilePath => _currentFilePath;
 
+    /// <summary>
+    /// Creates the engine and loads GStreamer.
+    /// </summary>
     public GStreamerPlayerEngine()
     {
         InitializeGStreamer();
     }
 
+    /// <summary>
+    /// Opens a video file and shows its first picture. The video stays paused until <see cref="Play"/>.
+    /// </summary>
+    /// <remarks>
+    /// A damaged file is not detected here, because GStreamer opens it in the background.
+    /// The error arrives later as <see cref="ErrorOccurred"/>.
+    /// </remarks>
+    /// <param name="filePath">The full path of the file.</param>
     public void Open(string filePath)
     {
         lock (_bitmapLock)
@@ -72,6 +145,7 @@ public class GStreamerPlayerEngine : IDisposable
 
         if (_pipeline != null)
         {
+            // The Null state stops the streaming thread, so no more pictures of the old file arrive
             _pipeline.SetState(Gst.State.Null);
             _pipeline.Dispose();
             _pipeline = null;
@@ -132,6 +206,9 @@ public class GStreamerPlayerEngine : IDisposable
         _pipeline.SetState(Gst.State.Paused);
     }
 
+    /// <summary>
+    /// Starts or continues playback.
+    /// </summary>
     public void Play()
     {
         if (_pipeline != null)
@@ -142,6 +219,9 @@ public class GStreamerPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Pauses the video at the current position.
+    /// </summary>
     public void Pause()
     {
         if (_pipeline != null)
@@ -152,6 +232,10 @@ public class GStreamerPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Jumps to an exact position. GStreamer does the seek in the background.
+    /// </summary>
+    /// <param name="positionSeconds">The new position in seconds.</param>
     public void Seek(double positionSeconds)
     {
         if (_pipeline != null)
@@ -175,12 +259,17 @@ public class GStreamerPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reads GStreamer messages and updates the position and the duration.
+    /// The view model calls it with a timer, on the UI thread.
+    /// </summary>
     public void UpdatePosition()
     {
         PollBus();
         QueryDurationAndPosition();
     }
 
+    // While playing, GStreamer delivers each picture as a sample, on the streaming thread
     private void OnNewSample(object sender, Gst.App.NewSampleArgs args)
     {
         var sink = (Gst.App.AppSink)sender;
@@ -195,12 +284,17 @@ public class GStreamerPlayerEngine : IDisposable
         ShowSample(sink, sink.PullPreroll());
     }
 
+    /// <summary>
+    /// Reads the size and the pixels from a GStreamer sample and copies them to the bitmap.
+    /// </summary>
+    /// <param name="sink">The element that delivered the sample.</param>
+    /// <param name="sample">The picture; null at the end of the video.</param>
     private void ShowSample(Gst.App.AppSink sink, Gst.Sample? sample)
     {
-        using (sample)
+        if (sample == null) return;
+
+        try
         {
-            if (sample == null) return;
-            
             using (var buffer = sample.Buffer)
             {
                 if (buffer == null) return;
@@ -220,7 +314,8 @@ public class GStreamerPlayerEngine : IDisposable
                 {
                     try
                     {
-                        UpdateBitmapBuffer(sink, map.Data, (long)map.Size, width, height);
+                        // Use the pointer. The Data property would create a new array for each picture.
+                        UpdateBitmapBuffer(sink, map.DataPtr, (int)map.Size, width, height);
                     }
                     finally
                     {
@@ -229,12 +324,31 @@ public class GStreamerPlayerEngine : IDisposable
                 }
             }
         }
+        finally
+        {
+            gst_mini_object_unref(sample.Handle);
+            sample.Dispose();
+        }
     }
 
-    private void UpdateBitmapBuffer(Gst.App.AppSink sink, byte[] srcData, long srcSize, int width, int height)
+    /// <summary>
+    /// Copies a picture to the bitmap. A new bitmap is created if there is none or the size is different.
+    /// </summary>
+    /// <param name="sink">The element that delivered the picture. It shows whether the picture still belongs to the open file.</param>
+    /// <param name="srcData">The pixels in RGBA format. The memory belongs to GStreamer and is valid only during this call.</param>
+    /// <param name="srcSize">The number of bytes in <paramref name="srcData"/>.</param>
+    /// <param name="width">The width in pixels.</param>
+    /// <param name="height">The height in pixels.</param>
+    private void UpdateBitmapBuffer(Gst.App.AppSink sink, IntPtr srcData, int srcSize, int width, int height)
     {
         lock (_bitmapLock)
         {
+            if (_frameData.Length != srcSize)
+            {
+                _frameData = new byte[srcSize];
+            }
+            Marshal.Copy(srcData, _frameData, 0, srcSize);
+
             if (_bitmap == null || _bitmap.PixelSize.Width != width || _bitmap.PixelSize.Height != height)
             {
                 // Must create WriteableBitmap on the UI thread or Dispatcher
@@ -244,6 +358,8 @@ public class GStreamerPlayerEngine : IDisposable
                     {
                         // Another file was opened in the meantime, so this frame is outdated
                         if (sink != _appsink) return;
+                        // A picture with another size arrived in the meantime and is shown instead
+                        if (_frameData.Length != srcSize) return;
 
                         if (_bitmap == null || _bitmap.PixelSize.Width != width || _bitmap.PixelSize.Height != height)
                         {
@@ -254,7 +370,7 @@ public class GStreamerPlayerEngine : IDisposable
                                 PixelFormat.Rgba8888,
                                 AlphaFormat.Premul);
                         }
-                        CopyFrame(_bitmap, srcData, srcSize);
+                        CopyFrame(_bitmap, _frameData);
                     }
 
                     FrameReady?.Invoke(this.Bitmap!);
@@ -262,21 +378,29 @@ public class GStreamerPlayerEngine : IDisposable
                 return; // The frame is shown once the bitmap is created
             }
             
-            CopyFrame(_bitmap, srcData, srcSize);
+            CopyFrame(_bitmap, _frameData);
         }
 
         FrameReady?.Invoke(this.Bitmap!);
     }
 
-    private static void CopyFrame(WriteableBitmap bitmap, byte[] srcData, long srcSize)
+    /// <summary>
+    /// Copies the pixels to the bitmap, but never more than the bitmap can hold.
+    /// </summary>
+    /// <param name="bitmap">The target.</param>
+    /// <param name="srcData">The pixels in RGBA format.</param>
+    private static void CopyFrame(WriteableBitmap bitmap, byte[] srcData)
     {
         using (var locked = bitmap.Lock())
         {
-            int length = Math.Min((int)srcSize, locked.RowBytes * bitmap.PixelSize.Height);
+            int length = Math.Min(srcData.Length, locked.RowBytes * bitmap.PixelSize.Height);
             System.Runtime.InteropServices.Marshal.Copy(srcData, 0, locked.Address, length);
         }
     }
 
+    /// <summary>
+    /// Handles all waiting GStreamer messages: end of the video, errors, and changes of state or duration.
+    /// </summary>
     public void PollBus()
     {
         if (_pipeline == null) return;
@@ -291,12 +415,13 @@ public class GStreamerPlayerEngine : IDisposable
                 {
                     case Gst.MessageType.Eos:
                         Pause();
+                        // End of the video: go back to the start
                         Seek(0);
                         break;
                         
                     case Gst.MessageType.Error:
-                        msg.ParseError(out GLib.GException err, out string debug);
-                        Console.WriteLine($"GStreamer Error: {err.Message} ({debug})");
+                        msg.ParseError(out GLib.GException err, out _);
+                        ErrorOccurred?.Invoke($"The file cannot be played. {err.Message}");
                         break;
                         
                     case Gst.MessageType.StateChanged:
@@ -330,6 +455,9 @@ public class GStreamerPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Asks GStreamer for the duration and the position and raises events if they changed.
+    /// </summary>
     private void QueryDurationAndPosition()
     {
         if (_pipeline == null) return;
@@ -357,6 +485,9 @@ public class GStreamerPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Stops playback and releases the pipeline and the bitmap.
+    /// </summary>
     public void Dispose()
     {
         if (_pipeline != null)

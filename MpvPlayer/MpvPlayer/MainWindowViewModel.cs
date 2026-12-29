@@ -7,35 +7,77 @@ using HanumanInstitute.LibMpv;
 
 namespace MpvPlayer;
 
+/// <summary>
+/// The state and the commands of the player window.
+/// It connects the controls with <see cref="MpvPlayerEngine"/>.
+/// </summary>
+/// <remarks>
+/// The engine can raise its events on a background thread,
+/// so every event handler moves its work to the UI thread first.
+/// </remarks>
 public partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly MpvPlayerEngine _engine;
     private readonly DispatcherTimer _timer;
+    // True while the engine changes Position. Without it, each position update during playback
+    // would look like a slider movement by the user and start a seek.
     private bool _isUpdatingPositionFromEngine;
+    // True while the mouse button is pressed on the slider
     private bool _isDragging;
 
+    /// <summary>
+    /// The name of the open file, without its folder; null if no file is open.
+    /// </summary>
     [ObservableProperty]
     private string? _currentFilePath;
 
+    /// <summary>
+    /// True when a file is open. The welcome screen is hidden and the controls are enabled then.
+    /// </summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(TogglePlayPauseCommand))]
     private bool _isVideoLoaded;
 
+    /// <summary>
+    /// True while the video is playing, false while it is paused.
+    /// </summary>
     [ObservableProperty]
     private bool _isPlaying;
 
+    /// <summary>
+    /// The last error, shown below the video; null if there is none.
+    /// </summary>
+    [ObservableProperty]
+    private string? _errorMessage;
+
+    /// <summary>
+    /// The playback position in seconds. The slider is bound to it in both directions.
+    /// </summary>
     [ObservableProperty]
     private double _position;
 
+    /// <summary>
+    /// The length of the video in seconds.
+    /// </summary>
     [ObservableProperty]
     private double _duration;
 
+    /// <summary>
+    /// The position and the length as text, for example "01:05 / 03:20".
+    /// </summary>
     [ObservableProperty]
     private string _timeLabel = "00:00 / 00:00";
 
+    /// <summary>
+    /// The engine that plays the video.
+    /// </summary>
     public MpvPlayerEngine Engine => _engine;
     
     private MpvContext? _mpvContext;
+
+    /// <summary>
+    /// The mpv player instance. The video control creates it, and the window passes it on to the engine.
+    /// </summary>
     public MpvContext? MpvContext
     {
         get => _mpvContext;
@@ -51,12 +93,16 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Creates the engine and the timer that updates the window during playback.
+    /// </summary>
     public MainWindowViewModel()
     {
         _engine = new MpvPlayerEngine();
         _engine.PositionChanged += OnEnginePositionChanged;
         _engine.DurationChanged += OnEngineDurationChanged;
         _engine.PlayStateChanged += OnPlayStateChanged;
+        _engine.ErrorOccurred += OnErrorOccurred;
 
         _timer = new DispatcherTimer
         {
@@ -107,6 +153,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         });
     }
 
+    private void OnErrorOccurred(string message)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            // Keep the first error, because later ones are often only its consequences
+            ErrorMessage ??= message;
+        });
+    }
+
     private void UpdateTimeLabel()
     {
         TimeLabel = $"{FormatTime(Position)} / {FormatTime(Duration)}";
@@ -121,6 +176,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         return $"{(int)time.TotalMinutes:D2}:{time.Seconds:D2}";
     }
 
+    /// <summary>
+    /// Pauses the video if it is playing, otherwise starts it.
+    /// </summary>
     [RelayCommand(CanExecute = nameof(IsVideoLoaded))]
     public void TogglePlayPause()
     {
@@ -138,6 +196,12 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private bool _wasPlayingBeforeSeek;
 
+    /// <summary>
+    /// Pauses the video, because the user starts to move the slider.
+    /// </summary>
+    /// <remarks>
+    /// The timer stops too. Otherwise it would move the slider back to the playback position.
+    /// </remarks>
     public void StartSeeking()
     {
         if (!IsVideoLoaded) return;
@@ -150,6 +214,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Seeks to the position where the slider was released.
+    /// Playback continues if the video was playing before.
+    /// </summary>
+    /// <param name="seconds">The new position in seconds.</param>
     public void CompleteSeek(double seconds)
     {
         if (!IsVideoLoaded) return;
@@ -162,15 +231,25 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Seeks to a position without changing the play state.
+    /// </summary>
+    /// <param name="seconds">The new position in seconds.</param>
     public void Seek(double seconds)
     {
         if (!IsVideoLoaded) return;
         _engine.Seek(seconds);
     }
 
+    /// <summary>
+    /// Opens a video file. If this fails, <see cref="ErrorMessage"/> contains the reason.
+    /// </summary>
+    /// <param name="path">The full path of the file.</param>
     public void OpenFile(string path)
     {
         if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+
+        ErrorMessage = null;
 
         try
         {
@@ -181,10 +260,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error opening video: {ex.Message}");
+            ErrorMessage = $"Cannot open {Path.GetFileName(path)}. {ex.Message}";
         }
     }
 
+    /// <summary>
+    /// Stops the timer and releases the engine.
+    /// </summary>
     public void Dispose()
     {
         _timer.Stop();

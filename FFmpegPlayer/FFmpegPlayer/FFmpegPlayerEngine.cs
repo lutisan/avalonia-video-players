@@ -11,12 +11,31 @@ using NAudio.CoreAudioApi;
 
 namespace FFmpegPlayer;
 
+/// <summary>
+/// A decoded picture that waits for its display time.
+/// </summary>
 public struct VideoFrame
 {
+    /// <summary>
+    /// The pixels in BGRA format, 4 bytes per pixel, without padding between the rows.
+    /// </summary>
     public byte[] Data;
+
+    /// <summary>
+    /// The time in the video, in seconds, when the picture must be shown.
+    /// </summary>
     public double PresentationTimeSeconds;
 }
 
+/// <summary>
+/// Plays a video file with FFmpeg (reading and decoding) and NAudio (sound).
+/// </summary>
+/// <remarks>
+/// Two threads work together. A background task reads and decodes the file (<see cref="DecodingLoop"/>).
+/// The UI thread shows the pictures at the right time (<see cref="UpdateSync"/>) and handles play, pause and seek.
+/// The audio is the master clock; a file without audio uses a stopwatch.
+/// Lock order: never wait for _ffmpegLock while holding _playbackLock.
+/// </remarks>
 public class FFmpegPlayerEngine : IDisposable
 {
     static FFmpegPlayerEngine()
@@ -34,6 +53,8 @@ public class FFmpegPlayerEngine : IDisposable
     // Compensates rounding when a seek target is compared with the time of a frame
     private const double SeekToleranceSeconds = 0.001;
 
+    // Protects all FFmpeg pointers below. FFmpeg contexts are not thread-safe,
+    // and a seek on the UI thread must not run while the decoding thread uses them.
     private readonly object _ffmpegLock = new();
     // Protects the play/pause/seek state, which is used by the UI thread and the decoding thread
     private readonly object _playbackLock = new();
@@ -48,6 +69,8 @@ public class FFmpegPlayerEngine : IDisposable
     // Audio Output (NAudio)
     private WasapiOut? _wasapiOut;
     private BufferedWaveProvider? _bufferedWaveProvider;
+    // Audio bytes given to NAudio since the last seek, and the video time in seconds where counting started.
+    // Together with the bytes still waiting in the buffer, they give the playback time.
     private long _totalBytesWritten;
     private double _audioClockOffset;
 
@@ -58,8 +81,11 @@ public class FFmpegPlayerEngine : IDisposable
 
     // Compressed video packets that wait for decoding (AVPacket pointers, protected by _ffmpegLock)
     private readonly Queue<IntPtr> _videoPackets = new();
+    // Time of the last video packet read from the file
     private double _lastVideoPacketSeconds;
+    // Everything is read from the file
     private bool _endOfFile;
+    // Everything is read and decoded; only the waiting frames are left to show
     private volatile bool _videoFinished;
 
     // Fallback clock for video-only files
@@ -74,40 +100,104 @@ public class FFmpegPlayerEngine : IDisposable
     private double _positionSeconds;
 
     // Seek / drag refinement states
+    // True from the start of a seek until the target frame is found
     private volatile bool _isSeeking;
     private double _seekTargetSeconds;
     private volatile bool _isDragging;
+    // Playback must continue after the seek (protected by _playbackLock)
     private bool _wasPlayingBeforeSeek;
     // The last decoded frame that is not after the seek target
     private unsafe AVFrame* _pSeekCandidate = null;
 
+    /// <summary>
+    /// Raised with the new playback position in seconds.
+    /// </summary>
     public event Action<double>? PositionChanged;
+
+    /// <summary>
+    /// Raised with the length of the video in seconds when it is known.
+    /// </summary>
     public event Action<double>? DurationChanged;
+
+    /// <summary>
+    /// Raised with true when playback starts and with false when it pauses.
+    /// </summary>
     public event Action<bool>? PlayStateChanged;
+
+    /// <summary>
+    /// Raised with a message for the user when a file cannot be played correctly.
+    /// </summary>
+    public event Action<string>? ErrorOccurred;
+
+    /// <summary>
+    /// Raised with the BGRA pixels of the next picture to show, on the UI thread or on the decoding thread.
+    /// Give the buffer back with <see cref="ReturnFrameBuffer"/> after copying it.
+    /// </summary>
     public event Action<byte[]>? VideoFrameDecoded;
 
+    /// <summary>
+    /// True while the video is playing.
+    /// </summary>
     public bool IsPlaying => _isPlaying;
+
+    /// <summary>
+    /// The length of the video in seconds; 0 if it is not known yet.
+    /// </summary>
     public double DurationSeconds => _durationSeconds;
+
+    /// <summary>
+    /// The last known playback position in seconds.
+    /// </summary>
     public double PositionSeconds => _positionSeconds;
+
+    /// <summary>
+    /// The full path of the open file; null if no file was opened.
+    /// </summary>
     public string? CurrentFilePath => _currentFilePath;
+
+    /// <summary>
+    /// The width of the picture in pixels; 0 if no file is open.
+    /// </summary>
     public unsafe int VideoWidth => _pVideoCodecContext != null ? _pVideoCodecContext->width : 0;
+
+    /// <summary>
+    /// The height of the picture in pixels; 0 if no file is open.
+    /// </summary>
     public unsafe int VideoHeight => _pVideoCodecContext != null ? _pVideoCodecContext->height : 0;
+
+    /// <summary>
+    /// The decoded pictures that wait for their display time.
+    /// </summary>
     public ConcurrentQueue<VideoFrame> VideoFrames => _videoFrames;
 
+    /// <summary>
+    /// True while the user drags the slider. Playback stays paused during that time.
+    /// </summary>
     public bool IsDragging
     {
         get => _isDragging;
         set => _isDragging = value;
     }
 
+    /// <summary>
+    /// True if playback continues after the current seek.
+    /// </summary>
     public bool WasPlayingBeforeSeek
     {
         get => _wasPlayingBeforeSeek;
         set => _wasPlayingBeforeSeek = value;
     }
 
+    /// <summary>
+    /// True while the target frame of a seek is being decoded.
+    /// </summary>
     public bool IsSeeking => _isSeeking;
 
+    /// <summary>
+    /// Opens a video file and prepares the first pictures. The video stays paused until <see cref="Play"/>.
+    /// </summary>
+    /// <param name="filePath">The full path of the file.</param>
+    /// <exception cref="Exception">The file is damaged, has no video or its format is not supported.</exception>
     public unsafe void Open(string filePath)
     {
         // Close any previously opened media file first
@@ -127,7 +217,7 @@ public class FFmpegPlayerEngine : IDisposable
         AVFormatContext* pFormatContext = null;
         if (ffmpeg.avformat_open_input(&pFormatContext, filePath, null, null) != 0)
         {
-            throw new Exception($"Could not open input file: {filePath}");
+            throw new Exception("The file is damaged or its format is not supported.");
         }
         _pFormatContext = pFormatContext;
 
@@ -183,6 +273,7 @@ public class FFmpegPlayerEngine : IDisposable
             AVPixelFormat.AV_PIX_FMT_BGRA,
             2, // SWS_BILINEAR scaling algorithm
             null, null, null);
+        SetColorConversion();
 
         // 6. Initialize the Audio Decoder if present:
         if (_audioStreamIndex != -1)
@@ -215,14 +306,7 @@ public class FFmpegPlayerEngine : IDisposable
                     {
                         _pSwrContext = pSwrContext;
 
-                        // Initialize NAudio WasapiOut Device in shared mode for low latency
-                        _wasapiOut = new WasapiOut(AudioClientShareMode.Shared, 100);
-                        _bufferedWaveProvider = new BufferedWaveProvider(new WaveFormat(44100, 16, 2))
-                        {
-                            BufferLength = 1024 * 1024,
-                            DiscardOnBufferOverflow = true
-                        };
-                        _wasapiOut.Init(_bufferedWaveProvider);
+                        OpenAudioDevice();
                     }
                 }
             }
@@ -240,6 +324,69 @@ public class FFmpegPlayerEngine : IDisposable
         _decodingTask = Task.Run(() => DecodingLoop(_decodingTaskCancellation.Token));
     }
 
+    /// <summary>
+    /// Selects the colour standard for the conversion to BGRA. HD video uses other factors than SD video,
+    /// but FFmpeg always converts with the SD factors if they are not set.
+    /// </summary>
+    private unsafe void SetColorConversion()
+    {
+        int* pInverseTable;
+        int* pTable;
+        int sourceRange, targetRange, brightness, contrast, saturation;
+        if (ffmpeg.sws_getColorspaceDetails(_pSwsContext, &pInverseTable, &sourceRange, &pTable, &targetRange, &brightness, &contrast, &saturation) < 0)
+        {
+            return; // The video is not in a YUV format, so no factors are needed
+        }
+
+        var colorSpace = _pVideoCodecContext->colorspace;
+        if (colorSpace == AVColorSpace.AVCOL_SPC_UNSPECIFIED)
+        {
+            // The file does not name its standard. Decide by the picture size, like other players do.
+            bool isHd = _pVideoCodecContext->width >= 1280 || _pVideoCodecContext->height > 576;
+            colorSpace = isHd ? AVColorSpace.AVCOL_SPC_BT709 : AVColorSpace.AVCOL_SPC_SMPTE170M;
+        }
+
+        // Full range uses the values 0-255 for the brightness, the usual limited range only 16-235
+        if (_pVideoCodecContext->color_range == AVColorRange.AVCOL_RANGE_JPEG)
+        {
+            sourceRange = 1;
+        }
+
+        var factors = *(int_array4*)ffmpeg.sws_getCoefficients((int)colorSpace);
+        var targetFactors = *(int_array4*)pTable;
+        ffmpeg.sws_setColorspaceDetails(_pSwsContext, factors, sourceRange, targetFactors, targetRange, brightness, contrast, saturation);
+    }
+
+    /// <summary>
+    /// Prepares the default sound device. Without one, the video plays silently.
+    /// </summary>
+    private void OpenAudioDevice()
+    {
+        try
+        {
+            // Initialize NAudio WasapiOut Device in shared mode for low latency
+            _wasapiOut = new WasapiOut(AudioClientShareMode.Shared, 100);
+            _bufferedWaveProvider = new BufferedWaveProvider(new WaveFormat(44100, 16, 2))
+            {
+                BufferLength = 1024 * 1024,
+                DiscardOnBufferOverflow = true
+            };
+            _wasapiOut.Init(_bufferedWaveProvider);
+        }
+        catch (Exception ex)
+        {
+            // For example, the computer has no sound device. Play the video without sound;
+            // the stopwatch is the clock then.
+            _wasapiOut?.Dispose();
+            _wasapiOut = null;
+            _bufferedWaveProvider = null;
+            ErrorOccurred?.Invoke($"The video plays without sound. {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Starts or continues playback.
+    /// </summary>
     public unsafe void Play()
     {
         lock (_playbackLock)
@@ -262,6 +409,9 @@ public class FFmpegPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Pauses the video at the current position.
+    /// </summary>
     public void Pause()
     {
         lock (_playbackLock)
@@ -282,6 +432,10 @@ public class FFmpegPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Pauses for a seek and remembers whether playback must continue afterwards.
+    /// </summary>
+    /// <param name="isDragging">True if the user drags the slider. Playback then stays paused until <see cref="CompleteSeek"/>.</param>
     public unsafe void StartSeek(bool isDragging)
     {
         lock (_playbackLock)
@@ -296,6 +450,9 @@ public class FFmpegPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Ends dragging. Playback continues as soon as the target frame is shown.
+    /// </summary>
     public void CompleteSeek()
     {
         _isDragging = false;
@@ -317,6 +474,10 @@ public class FFmpegPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Jumps to a position. The decoding thread then finds and shows the exact frame.
+    /// </summary>
+    /// <param name="seekTimeSeconds">The new position in seconds.</param>
     public unsafe void Seek(double seekTimeSeconds)
     {
         if (_pFormatContext == null) return;
@@ -363,6 +524,7 @@ public class FFmpegPlayerEngine : IDisposable
     /// If audio is playing, it derives the clock from NAudio's written vs buffered bytes.
     /// Otherwise, it falls back to a stopwatch elapsed time (useful for video-only files).
     /// </summary>
+    /// <returns>The position in seconds, not more than the duration.</returns>
     public double GetPlaybackTime()
     {
         if (_audioStreamIndex != -1 && _bufferedWaveProvider != null && _wasapiOut != null && _wasapiOut.PlaybackState == PlaybackState.Playing)
@@ -443,6 +605,10 @@ public class FFmpegPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// The background task. It keeps enough decoded pictures and audio ready until the file is closed.
+    /// </summary>
+    /// <param name="token">Stops the loop when the file is closed.</param>
     private unsafe void DecodingLoop(CancellationToken token)
     {
         // Allocate packet and frames for decoding and color conversion
@@ -514,7 +680,7 @@ public class FFmpegPlayerEngine : IDisposable
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Decoding loop error: {ex.Message}");
+            ErrorOccurred?.Invoke($"The video cannot be decoded. {ex.Message}");
         }
         finally
         {
@@ -559,6 +725,12 @@ public class FFmpegPlayerEngine : IDisposable
         ffmpeg.av_packet_unref(pPacket);
     }
 
+    /// <summary>
+    /// Decodes a video packet. During a seek it looks for the target frame, otherwise it adds the frames to the queue.
+    /// </summary>
+    /// <param name="pPacket">The packet, or null to get the last frames out of the decoder at the end of the file.</param>
+    /// <param name="pFrame">Memory for the decoded frame.</param>
+    /// <param name="pConvertedFrame">Memory for the frame in BGRA format.</param>
     private unsafe void DecodeVideoPacket(AVPacket* pPacket, AVFrame* pFrame, AVFrame* pConvertedFrame)
     {
         // Send the video packet to the decoder.
@@ -649,12 +821,20 @@ public class FFmpegPlayerEngine : IDisposable
 
     /// <summary>
     /// Gives a picture buffer from <see cref="VideoFrameDecoded"/> back after its content was copied.
+    /// The engine fills it with a later frame, so the caller must not use it any more.
     /// </summary>
+    /// <param name="frameData">The buffer from the event.</param>
     public void ReturnFrameBuffer(byte[] frameData)
     {
         _freeFrameBuffers.Add(frameData);
     }
 
+    /// <summary>
+    /// Decodes an audio packet, converts it to 16-bit stereo at 44.1 kHz and gives it to NAudio.
+    /// </summary>
+    /// <param name="pPacket">The packet.</param>
+    /// <param name="pFrame">Memory for the decoded audio.</param>
+    /// <param name="audioResampleBuffer">Memory for the converted audio. It grows if needed.</param>
     private unsafe void DecodeAudioPacket(AVPacket* pPacket, AVFrame* pFrame, ref byte[] audioResampleBuffer)
     {
         // Send the audio packet to the decoder.
@@ -712,6 +892,11 @@ public class FFmpegPlayerEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gives audio to NAudio and counts it for the master clock.
+    /// </summary>
+    /// <param name="data">16-bit stereo samples at 44.1 kHz.</param>
+    /// <param name="length">The number of bytes to use from <paramref name="data"/>.</param>
     private void AddAudio(byte[] data, int length)
     {
         _bufferedWaveProvider?.AddSamples(data, 0, length);
@@ -729,6 +914,9 @@ public class FFmpegPlayerEngine : IDisposable
         return _lastVideoPacketSeconds > audioEnd + MaxAudioGapSeconds;
     }
 
+    /// <summary>
+    /// Adds 0.1 seconds of silence, so the master clock keeps running.
+    /// </summary>
     private void AddSilence()
     {
         // 0.1 seconds of 16-bit stereo at 44.1 kHz
@@ -756,6 +944,13 @@ public class FFmpegPlayerEngine : IDisposable
         _videoFinished = false;
     }
 
+    /// <summary>
+    /// Stops playback and releases everything that belongs to the open file.
+    /// </summary>
+    /// <remarks>
+    /// The order is important: the decoding task must end before the FFmpeg memory is released,
+    /// because it would otherwise use released memory and crash the application.
+    /// </remarks>
     public unsafe void Close()
     {
         lock (_playbackLock)
@@ -769,6 +964,7 @@ public class FFmpegPlayerEngine : IDisposable
         _decodingTaskCancellation?.Cancel();
         try
         {
+            // The task only raises events that are posted to the UI thread, so waiting here cannot block forever
             _decodingTask?.Wait();
         }
         catch { }
@@ -837,6 +1033,9 @@ public class FFmpegPlayerEngine : IDisposable
         _positionSeconds = 0;
     }
 
+    /// <summary>
+    /// Closes the file and releases the engine.
+    /// </summary>
     public void Dispose()
     {
         Close();

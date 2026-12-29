@@ -48,6 +48,12 @@
         <Setter Property="MaxWidth" Value="{StaticResource PlayerFileNameMaxWidth}" />
         <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
+    <Style Selector="TextBlock.error">
+        <Setter Property="Foreground" Value="{StaticResource PlayerErrorText}" />
+        <Setter Property="FontSize" Value="{StaticResource PlayerTimeFontSize}" />
+        <Setter Property="Margin" Value="{StaticResource PlayerErrorMargin}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
     <Style Selector="TextBlock.time">
         <Setter Property="Foreground" Value="{StaticResource PlayerTimeText}" />
         <Setter Property="FontSize" Value="{StaticResource PlayerTimeFontSize}" />

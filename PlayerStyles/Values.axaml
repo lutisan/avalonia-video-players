@@ -11,6 +11,7 @@
     <SolidColorBrush x:Key="PlayerPrimaryText" Color="#FFFFFF" />
     <SolidColorBrush x:Key="PlayerSecondaryText" Color="#888888" />
     <SolidColorBrush x:Key="PlayerTimeText" Color="#AAAAAA" />
+    <SolidColorBrush x:Key="PlayerErrorText" Color="#F87171" />
     <SolidColorBrush x:Key="PlayerWelcomeIconColor" Color="#555555" />
 
     <!-- Colours: buttons and slider -->
@@ -39,6 +40,7 @@
 
     <!-- Margins and padding -->
     <Thickness x:Key="PlayerVideoAreaMargin">10,10,10,5</Thickness>
+    <Thickness x:Key="PlayerErrorMargin">15,5</Thickness>
     <Thickness x:Key="PlayerControlBarMargin">10,5,10,10</Thickness>
     <Thickness x:Key="PlayerControlBarPadding">15,10</Thickness>
     <Thickness x:Key="PlayerSliderMargin">0,-5,0,5</Thickness>
