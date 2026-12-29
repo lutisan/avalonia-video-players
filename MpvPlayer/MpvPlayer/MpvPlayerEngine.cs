@@ -39,6 +39,10 @@ public class MpvPlayerEngine : IDisposable
         _positionSeconds = 0;
         _isPlaying = false;
 
+        // Move the slider back to the start before the duration of the new file arrives.
+        // Otherwise the slider keeps the position of the previous file.
+        PositionChanged?.Invoke(0);
+
         // Load the file
         _mpv.LoadFile(filePath).Invoke();
     }
@@ -78,8 +82,21 @@ public class MpvPlayerEngine : IDisposable
     {
         if (_mpv == null) return;
 
+        try
+        {
+            ReadPlaybackState(_mpv);
+        }
+        catch (MpvException)
+        {
+            // mpv has no position or duration while it loads a file and after the end of a file.
+            // Without this catch, the exception would stop the timer that calls this method.
+        }
+    }
+
+    private void ReadPlaybackState(MpvContext mpv)
+    {
         // Update play state
-        bool paused = _mpv.Pause.Get() ?? true;
+        bool paused = mpv.Pause.Get() ?? true;
         bool playing = !paused;
         if (_isPlaying != playing)
         {
@@ -88,7 +105,7 @@ public class MpvPlayerEngine : IDisposable
         }
 
         // Update duration
-        double duration = _mpv.Duration.Get() ?? 0.0;
+        double duration = mpv.Duration.Get() ?? 0.0;
         if (duration != _durationSeconds && duration > 0)
         {
             _durationSeconds = duration;
@@ -96,7 +113,7 @@ public class MpvPlayerEngine : IDisposable
         }
 
         // Update position
-        double position = _mpv.TimePos.Get() ?? 0.0;
+        double position = mpv.TimePos.Get() ?? 0.0;
         if (position != _positionSeconds)
         {
             _positionSeconds = position;

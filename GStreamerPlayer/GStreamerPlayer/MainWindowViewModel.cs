@@ -55,7 +55,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         Dispatcher.UIThread.Post(() =>
         {
-            VideoBitmap = bitmap;
+            // Use the current bitmap. The one from the event may belong to a file that is already closed.
+            VideoBitmap = _engine.Bitmap;
         });
     }
 
@@ -158,6 +159,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         try
         {
+            // Remove the old picture from the window first, because Open disposes it
+            VideoBitmap = null;
             _engine.Open(path);
             CurrentFilePath = Path.GetFileName(path);
             IsVideoLoaded = true;

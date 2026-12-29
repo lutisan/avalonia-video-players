@@ -83,6 +83,11 @@ public class GStreamerPlayerEngine : IDisposable
         _positionSeconds = 0;
         _isPlaying = false;
 
+        // Move the slider back to the start before the duration of the new file arrives.
+        // Otherwise the slider keeps the position of the previous file.
+        PositionChanged?.Invoke(0);
+        PlayStateChanged?.Invoke(false);
+
         // Build playbin pipeline
         _pipeline = Gst.ElementFactory.Make("playbin", "playbin") as Gst.Pipeline;
         if (_pipeline == null)
