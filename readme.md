@@ -24,11 +24,10 @@ FFmpegPlayer also updates the picture while the slider is being dragged. The oth
 
 ## Known limitations
 
-Files that cannot be played, for example a damaged video or another file type renamed to `.avi`, are not fully handled. This is outside the scope of the proof of concept.
+Files that cannot be played, for example a damaged video or another file type renamed to `.avi`, are not fully handled. All players show an error message below the video, but the rest is outside the scope of the proof of concept.
 
-- FFmpegPlayer rejects such a file and stays on the welcome screen.
+- FFmpegPlayer rejects such a file and shows the welcome screen.
 - GStreamerPlayer and MpvPlayer treat it as an open video: the welcome screen disappears and the play button is enabled, but there is nothing to play.
-- None of the players shows an error message in the window.
 
 ## Requirements
 
@@ -50,7 +49,7 @@ The native FFmpeg and libmpv libraries are not stored in this repository, becaus
 | Project | Native libraries | Source |
 | --- | --- | --- |
 | FFmpegPlayer | FFmpeg 8.1.1 (`avcodec-62.dll` and others) | [GyanD/codexffmpeg](https://github.com/GyanD/codexffmpeg/releases), fixed version |
-| MpvPlayer | `libmpv-2.dll` | [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild/releases), latest version |
+| MpvPlayer | libmpv 0.42.0 (`libmpv-2.dll`) | [mpv-player/mpv](https://github.com/mpv-player/mpv/releases), fixed version |
 | GStreamerPlayer | GStreamer 1.24 | Restored from NuGet, no setup needed |
 
 The solution builds without these files, but FFmpegPlayer cannot open a video and MpvPlayer does not start.

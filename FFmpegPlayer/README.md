@@ -14,12 +14,13 @@ The goal of this PoC is to achieve smooth, frame-accurate seeking and reliable A
 
 ### 2. Video Rendering
 - **Surface**: Renders directly inside the main Avalonia visual tree via an `Image` control bound to a `WriteableBitmap`.
-- **Color Conversion**: Uses FFmpeg's `SwsContext` (`sws_scale`) to convert decoded video frames (YUV420p, NV12, etc.) to **BGRA** format.
+- **Color Conversion**: Uses FFmpeg's `SwsContext` (`sws_scale`) to convert decoded video frames (YUV420p, NV12, etc.) to **BGRA** format. The colour standard comes from the file; without this information, HD video uses BT.709 and smaller video BT.601.
 - **UI Thread Update**: When a video frame is decoded, the raw BGRA buffer is copied directly to the `WriteableBitmap` surface via `Marshal.Copy` in a `WriteableBitmap.Lock()` block, marshaled safely to the UI thread using `Dispatcher.UIThread.Post`. To trigger a redraw in Avalonia, the bitmap reference is momentarily toggled (`null` and back).
 
 ### 3. Audio/Video Synchronization
 - **Master Clock**: Audio acts as the master clock. Playback time is computed as:
   $$PlaybackTime = AudioClockOffset + \frac{TotalBytesWritten - BufferedBytes}{AverageBytesPerSecond}$$
+- **No Sound Device**: The video plays without sound and uses a stopwatch as the clock, like a file without audio.
 - **Video Sync Logic**:
   - The UI runs a high-precision `DispatcherTimer` at a 15ms interval (approx. 60 FPS) calling `UpdateSync()`.
   - It checks the thread-safe `ConcurrentQueue` of video frames.

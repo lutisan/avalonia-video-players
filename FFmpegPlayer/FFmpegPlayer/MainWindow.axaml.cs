@@ -6,10 +6,17 @@ using Avalonia.Platform.Storage;
 
 namespace FFmpegPlayer;
 
+/// <summary>
+/// The main window of the FFmpeg and NAudio player.
+/// It handles the file picker and the mouse on the position slider; everything else is in <see cref="MainWindowViewModel"/>.
+/// </summary>
 public partial class MainWindow : Window
 {
     private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
 
+    /// <summary>
+    /// Creates the window and its view model, and connects the position slider.
+    /// </summary>
     public MainWindow()
     {
         InitializeComponent();
@@ -23,16 +30,25 @@ public partial class MainWindow : Window
         PositionSlider.AddHandler(PointerReleasedEvent, Slider_PointerReleased, RoutingStrategies.Bubble, true);
     }
 
+    /// <summary>
+    /// The user pressed the mouse button on the slider: pause until the button is released.
+    /// </summary>
     private void Slider_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         ViewModel?.StartSeeking(true);
     }
 
+    /// <summary>
+    /// The user released the slider: finish the seek and continue playback if the video was playing.
+    /// </summary>
     private void Slider_PointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         ViewModel?.CompleteSeek();
     }
 
+    /// <summary>
+    /// Lets the user choose a video file and opens it.
+    /// </summary>
     private async void OpenButton_Click(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null) return;
@@ -58,6 +74,10 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Stops playback and releases the player when the window is closed.
+    /// </summary>
+    /// <param name="e">The event data.</param>
     protected override void OnClosed(EventArgs e)
     {
         if (ViewModel != null)

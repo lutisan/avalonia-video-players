@@ -9,10 +9,17 @@ using Avalonia.Threading;
 
 namespace GStreamerPlayer;
 
+/// <summary>
+/// The main window of the GStreamer player.
+/// It handles the file picker and the mouse on the position slider; everything else is in <see cref="MainWindowViewModel"/>.
+/// </summary>
 public partial class MainWindow : Window
 {
     private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
 
+    /// <summary>
+    /// Creates the window and its view model, and connects the position slider.
+    /// </summary>
     public MainWindow()
     {
         InitializeComponent();
@@ -29,6 +36,10 @@ public partial class MainWindow : Window
         vm.Engine.FrameReady += OnFrameReady;
     }
 
+    /// <summary>
+    /// Redraws the picture. The bitmap object stays the same for all frames of a video,
+    /// so Avalonia does not notice on its own that its content changed.
+    /// </summary>
     private void OnFrameReady(Avalonia.Media.Imaging.WriteableBitmap bitmap)
     {
         Dispatcher.UIThread.Post(() =>
@@ -37,11 +48,17 @@ public partial class MainWindow : Window
         });
     }
 
+    /// <summary>
+    /// The user pressed the mouse button on the slider: pause until the button is released.
+    /// </summary>
     private void Slider_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         ViewModel?.StartSeeking();
     }
 
+    /// <summary>
+    /// The user released the slider: seek to its position and continue playback if the video was playing.
+    /// </summary>
     private void Slider_PointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (ViewModel != null)
@@ -50,6 +67,9 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Lets the user choose a video file and opens it.
+    /// </summary>
     private async void OpenButton_Click(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null) return;
@@ -75,6 +95,10 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Stops playback and releases the player when the window is closed.
+    /// </summary>
+    /// <param name="e">The event data.</param>
     protected override void OnClosed(EventArgs e)
     {
         if (ViewModel != null)

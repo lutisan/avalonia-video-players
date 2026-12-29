@@ -12,7 +12,7 @@
         Classes="player"
         WindowStartupLocation="CenterScreen">
 
-    <Grid RowDefinitions="*,Auto">
+    <Grid RowDefinitions="*,Auto,Auto">
         <!-- Video Viewport / Welcome Screen -->
         <Border Grid.Row="0" Classes="videoArea">
             <Panel>
@@ -32,8 +32,12 @@
             </Panel>
         </Border>
 
+        <!-- Error message, visible only after an error -->
+        <TextBlock Grid.Row="1" Classes="error" Text="{Binding ErrorMessage}"
+                   IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
         <!-- Controls Bar -->
-        <Border Grid.Row="1" Classes="controlBar">
+        <Border Grid.Row="2" Classes="controlBar">
             <Grid RowDefinitions="Auto,*">
                 <!-- Progress Slider -->
                 <Slider Name="PositionSlider" Grid.Row="0" Classes="position"

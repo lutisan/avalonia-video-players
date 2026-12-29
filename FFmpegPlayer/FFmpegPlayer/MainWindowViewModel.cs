@@ -10,42 +10,86 @@ using Avalonia.Threading;
 
 namespace FFmpegPlayer;
 
+/// <summary>
+/// The state and the commands of the player window.
+/// It connects the controls with <see cref="FFmpegPlayerEngine"/>.
+/// </summary>
+/// <remarks>
+/// The engine can raise its events on a background thread,
+/// so every event handler moves its work to the UI thread first.
+/// </remarks>
 public partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly FFmpegPlayerEngine _engine;
     private readonly DispatcherTimer _timer;
+    // True while the engine changes Position. Without it, each position update during playback
+    // would look like a slider movement by the user and start a seek.
     private bool _isUpdatingPositionFromEngine;
 
+    /// <summary>
+    /// The name of the open file, without its folder; null if no file is open.
+    /// </summary>
     [ObservableProperty]
     private string? _currentFilePath;
 
+    /// <summary>
+    /// True when a file is open. The welcome screen is hidden and the controls are enabled then.
+    /// </summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(TogglePlayPauseCommand))]
     private bool _isVideoLoaded;
 
+    /// <summary>
+    /// True while the video is playing, false while it is paused.
+    /// </summary>
     [ObservableProperty]
     private bool _isPlaying;
 
+    /// <summary>
+    /// The last error, shown below the video; null if there is none.
+    /// </summary>
+    [ObservableProperty]
+    private string? _errorMessage;
+
+    /// <summary>
+    /// The playback position in seconds. The slider is bound to it in both directions.
+    /// </summary>
     [ObservableProperty]
     private double _position;
 
+    /// <summary>
+    /// The length of the video in seconds.
+    /// </summary>
     [ObservableProperty]
     private double _duration;
 
+    /// <summary>
+    /// The position and the length as text, for example "01:05 / 03:20".
+    /// </summary>
     [ObservableProperty]
     private string _timeLabel = "00:00 / 00:00";
 
+    /// <summary>
+    /// The picture that is shown in the window.
+    /// </summary>
     [ObservableProperty]
     private WriteableBitmap? _videoSource;
 
+    /// <summary>
+    /// The engine that plays the video.
+    /// </summary>
     public FFmpegPlayerEngine Engine => _engine;
 
+    /// <summary>
+    /// Creates the engine and the timer that updates the window during playback.
+    /// </summary>
     public MainWindowViewModel()
     {
         _engine = new FFmpegPlayerEngine();
         _engine.PositionChanged += OnEnginePositionChanged;
         _engine.DurationChanged += OnEngineDurationChanged;
         _engine.PlayStateChanged += OnPlayStateChanged;
+        _engine.ErrorOccurred += OnErrorOccurred;
         _engine.VideoFrameDecoded += OnVideoFrameDecoded;
 
         // Timer for position updates and frame rendering synchronization (approx 60 FPS)
@@ -85,6 +129,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         });
     }
 
+    private void OnErrorOccurred(string message)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            // Keep the first error, because later ones are often only its consequences
+            ErrorMessage ??= message;
+        });
+    }
+
     private void OnVideoFrameDecoded(byte[] frameData)
     {
         Dispatcher.UIThread.Post(() =>
@@ -113,9 +166,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 Marshal.Copy(frameData, 0, locked.Address, frameData.Length);
             }
+            // The engine fills the buffer with a later frame, so do not use it after this line
             _engine.ReturnFrameBuffer(frameData);
 
-            // Trigger UI update
+            // Trigger UI update. Avalonia redraws the image only when the property changes,
+            // but the bitmap object is the same, so set it to null and back.
             var temp = VideoSource;
             VideoSource = null;
             VideoSource = temp;
@@ -128,6 +183,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         if (!_isUpdatingPositionFromEngine && IsVideoLoaded)
         {
+            // The user moved the slider. While dragging, StartSeek was already called on mouse press.
             if (!_engine.IsDragging)
             {
                 _engine.StartSeek(false);
@@ -159,6 +215,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         return $"{(int)time.TotalMinutes:D2}:{time.Seconds:D2}";
     }
 
+    /// <summary>
+    /// Pauses the video if it is playing, otherwise starts it.
+    /// </summary>
     [RelayCommand(CanExecute = nameof(IsVideoLoaded))]
     public void TogglePlayPause()
     {
@@ -174,21 +233,34 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Pauses the video, because the user starts to move the slider.
+    /// </summary>
+    /// <param name="isDragging">True if the slider is dragged with the mouse. Playback then stays paused until <see cref="CompleteSeek"/>.</param>
     public void StartSeeking(bool isDragging)
     {
         if (!IsVideoLoaded) return;
         _engine.StartSeek(isDragging);
     }
 
+    /// <summary>
+    /// Ends the slider movement. Playback continues if the video was playing before.
+    /// </summary>
     public void CompleteSeek()
     {
         if (!IsVideoLoaded) return;
         _engine.CompleteSeek();
     }
 
+    /// <summary>
+    /// Opens a video file. If this fails, <see cref="ErrorMessage"/> contains the reason.
+    /// </summary>
+    /// <param name="path">The full path of the file.</param>
     public void OpenFile(string path)
     {
         if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+
+        ErrorMessage = null;
 
         try
         {
@@ -199,10 +271,30 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error opening video: {ex.Message}");
+            ErrorMessage = $"Cannot open {Path.GetFileName(path)}. {ex.Message}";
+            CloseFile();
         }
     }
 
+    /// <summary>
+    /// Closes the file and shows the welcome screen again.
+    /// </summary>
+    private void CloseFile()
+    {
+        _timer.Stop();
+        _engine.Close();
+        IsVideoLoaded = false;
+        CurrentFilePath = null;
+        Duration = 0;
+
+        var oldPicture = VideoSource;
+        VideoSource = null;
+        oldPicture?.Dispose();
+    }
+
+    /// <summary>
+    /// Stops the timer and releases the engine.
+    /// </summary>
     public void Dispose()
     {
         _timer.Stop();
