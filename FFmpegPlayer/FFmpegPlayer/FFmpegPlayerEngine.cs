@@ -96,6 +96,10 @@ public class FFmpegPlayerEngine : IDisposable
         _positionSeconds = 0;
         _isPlaying = false;
 
+        // Move the slider back to the start before the duration of the new file arrives.
+        // Otherwise the slider keeps the position of the previous file.
+        PositionChanged?.Invoke(0);
+
         // 1. Open the media file and read header information.
         // This allocates _pFormatContext and populates basic metadata.
         AVFormatContext* pFormatContext = null;

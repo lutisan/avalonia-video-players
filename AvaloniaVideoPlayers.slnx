@@ -6,4 +6,5 @@
   <Project Path="FFmpegPlayer/FFmpegPlayer/FFmpegPlayer.csproj" />
   <Project Path="GStreamerPlayer/GStreamerPlayer/GStreamerPlayer.csproj" />
   <Project Path="MpvPlayer/MpvPlayer/MpvPlayer.csproj" />
+  <Project Path="PlayerStyles/PlayerStyles.csproj" />
 </Solution>

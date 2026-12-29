@@ -39,4 +39,7 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\PlayerStyles\PlayerStyles.csproj" />
+  </ItemGroup>
 </Project>

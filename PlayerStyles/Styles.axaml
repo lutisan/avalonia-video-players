@@ -1,0 +1,128 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Load this file in App.axaml after FluentTheme:
+         <StyleInclude Source="avares://PlayerStyles/Styles.axaml" /> -->
+
+    <Styles.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="avares://PlayerStyles/Values.axaml" />
+                <ResourceInclude Source="avares://PlayerStyles/Icons.axaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Styles.Resources>
+
+    <!-- Window areas -->
+    <Style Selector="Window.player">
+        <Setter Property="Background" Value="{StaticResource PlayerWindowBackground}" />
+    </Style>
+    <Style Selector="Border.videoArea">
+        <Setter Property="Background" Value="{StaticResource PlayerVideoBackground}" />
+        <Setter Property="CornerRadius" Value="{StaticResource PlayerSmallCornerRadius}" />
+        <Setter Property="Margin" Value="{StaticResource PlayerVideoAreaMargin}" />
+        <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="Border.controlBar">
+        <Setter Property="Background" Value="{StaticResource PlayerControlBarBackground}" />
+        <Setter Property="CornerRadius" Value="{StaticResource PlayerControlBarCornerRadius}" />
+        <Setter Property="Margin" Value="{StaticResource PlayerControlBarMargin}" />
+        <Setter Property="Padding" Value="{StaticResource PlayerControlBarPadding}" />
+    </Style>
+
+    <!-- Text -->
+    <Style Selector="TextBlock.title">
+        <Setter Property="Foreground" Value="{StaticResource PlayerPrimaryText}" />
+        <Setter Property="FontSize" Value="{StaticResource PlayerTitleFontSize}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.subtitle">
+        <Setter Property="Foreground" Value="{StaticResource PlayerSecondaryText}" />
+        <Setter Property="FontSize" Value="{StaticResource PlayerSubtitleFontSize}" />
+    </Style>
+    <Style Selector="TextBlock.buttonText">
+        <Setter Property="FontSize" Value="{StaticResource PlayerSmallFontSize}" />
+    </Style>
+    <Style Selector="TextBlock.fileName">
+        <Setter Property="Foreground" Value="{StaticResource PlayerSecondaryText}" />
+        <Setter Property="FontSize" Value="{StaticResource PlayerSmallFontSize}" />
+        <Setter Property="MaxWidth" Value="{StaticResource PlayerFileNameMaxWidth}" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="TextBlock.time">
+        <Setter Property="Foreground" Value="{StaticResource PlayerTimeText}" />
+        <Setter Property="FontSize" Value="{StaticResource PlayerTimeFontSize}" />
+        <Setter Property="FontFamily" Value="{StaticResource PlayerTimeFontFamily}" />
+    </Style>
+
+    <!-- Icons: size and shape -->
+    <Style Selector="PathIcon.welcome">
+        <Setter Property="Data" Value="{StaticResource PlayerWelcomeIcon}" />
+        <Setter Property="Width" Value="{StaticResource PlayerWelcomeIconSize}" />
+        <Setter Property="Height" Value="{StaticResource PlayerWelcomeIconSize}" />
+        <Setter Property="Foreground" Value="{StaticResource PlayerWelcomeIconColor}" />
+    </Style>
+    <Style Selector="PathIcon.folder">
+        <Setter Property="Data" Value="{StaticResource PlayerFolderIcon}" />
+        <Setter Property="Width" Value="{StaticResource PlayerSmallIconSize}" />
+        <Setter Property="Height" Value="{StaticResource PlayerSmallIconSize}" />
+    </Style>
+    <Style Selector="PathIcon.play">
+        <Setter Property="Data" Value="{StaticResource PlayerPlayIcon}" />
+        <Setter Property="Width" Value="{StaticResource PlayerPlayIconSize}" />
+        <Setter Property="Height" Value="{StaticResource PlayerPlayIconSize}" />
+    </Style>
+    <Style Selector="PathIcon.pause">
+        <Setter Property="Data" Value="{StaticResource PlayerPauseIcon}" />
+        <Setter Property="Width" Value="{StaticResource PlayerPlayIconSize}" />
+        <Setter Property="Height" Value="{StaticResource PlayerPlayIconSize}" />
+    </Style>
+
+    <!-- Position slider -->
+    <Style Selector="Slider.position">
+        <Setter Property="Foreground" Value="{StaticResource PlayerAccent}" />
+        <Setter Property="Margin" Value="{StaticResource PlayerSliderMargin}" />
+    </Style>
+
+    <!-- Buttons -->
+    <Style Selector="Button.openVideo">
+        <Setter Property="Background" Value="{StaticResource PlayerButtonBackground}" />
+        <Setter Property="Foreground" Value="{StaticResource PlayerPrimaryText}" />
+        <Setter Property="Padding" Value="{StaticResource PlayerOpenVideoButtonPadding}" />
+        <Setter Property="CornerRadius" Value="{StaticResource PlayerSmallCornerRadius}" />
+    </Style>
+    <Style Selector="Button.openFile">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource PlayerPrimaryText}" />
+        <Setter Property="Padding" Value="{StaticResource PlayerOpenFileButtonPadding}" />
+        <Setter Property="CornerRadius" Value="{StaticResource PlayerSmallCornerRadius}" />
+    </Style>
+    <Style Selector="Button.primary">
+        <Setter Property="Background" Value="{StaticResource PlayerAccent}" />
+        <Setter Property="Foreground" Value="{StaticResource PlayerPrimaryText}" />
+        <Setter Property="Width" Value="{StaticResource PlayerPlayButtonSize}" />
+        <Setter Property="Height" Value="{StaticResource PlayerPlayButtonSize}" />
+        <Setter Property="CornerRadius" Value="{StaticResource PlayerPlayButtonCornerRadius}" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <!-- FluentTheme replaces a button's own colours on hover and press, so set those states here.
+         The "primary" styles must stay below the general ones, because the last matching style wins. -->
+    <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource PlayerButtonHoverBackground}" />
+        <Setter Property="Foreground" Value="{StaticResource PlayerPrimaryText}" />
+    </Style>
+    <Style Selector="Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource PlayerButtonPressedBackground}" />
+        <Setter Property="Foreground" Value="{StaticResource PlayerPrimaryText}" />
+    </Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource PlayerAccentHover}" />
+        <Setter Property="Foreground" Value="{StaticResource PlayerPrimaryText}" />
+    </Style>
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource PlayerAccentPressed}" />
+        <Setter Property="Foreground" Value="{StaticResource PlayerPrimaryText}" />
+    </Style>
+</Styles>

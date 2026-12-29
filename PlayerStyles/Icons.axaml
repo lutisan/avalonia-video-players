@@ -1,0 +1,7 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StreamGeometry x:Key="PlayerWelcomeIcon">M 12 2 C 6.48 2 2 6.48 2 12 C 2 17.52 6.48 22 12 22 C 17.52 22 22 17.52 22 12 C 22 6.48 17.52 2 12 2 z M 10 16.5 L 10 7.5 L 16 12 L 10 16.5 z</StreamGeometry>
+    <StreamGeometry x:Key="PlayerFolderIcon">M 20 6 L 12 6 L 10 4 L 4 4 C 2.9 4 2.01 4.9 2.01 6 L 2 18 C 2 19.1 2.9 20 4 20 L 20 20 C 21.1 20 22 19.1 22 18 L 22 8 C 22 6.9 21.1 6 20 6 z</StreamGeometry>
+    <StreamGeometry x:Key="PlayerPlayIcon">M 8 5 L 8 19 L 19 12 L 8 5 z</StreamGeometry>
+    <StreamGeometry x:Key="PlayerPauseIcon">M 6 19 L 10 19 L 10 5 L 6 5 L 6 19 z M 14 5 L 14 19 L 18 19 L 18 5 L 14 5 z</StreamGeometry>
+</ResourceDictionary>

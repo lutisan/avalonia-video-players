@@ -20,6 +20,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private string? _currentFilePath;
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(TogglePlayPauseCommand))]
     private bool _isVideoLoaded;
 
     [ObservableProperty]
@@ -93,6 +94,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
             if (width <= 0 || height <= 0) return;
 
+            // Skip a late frame of the previous file. Its size does not match the new bitmap,
+            // so copying it would write outside the bitmap memory.
+            if (frameData.Length != width * height * 4) return;
+
             // Initialize or recreate WriteableBitmap if dimensions mismatch
             if (VideoSource == null || VideoSource.Size.Width != width || VideoSource.Size.Height != height)
             {
@@ -153,7 +158,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         return $"{(int)time.TotalMinutes:D2}:{time.Seconds:D2}";
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsVideoLoaded))]
     public void TogglePlayPause()
     {
         if (!IsVideoLoaded) return;

@@ -8,7 +8,9 @@ Three implementations of a video player for [Avalonia UI](https://avaloniaui.net
 | [GStreamerPlayer](GStreamerPlayer/) | GStreamer through `GstSharpBundle` | `playbin` delivers RGBA frames to an `appsink`, which are copied to a `WriteableBitmap` | GStreamer |
 | [MpvPlayer](MpvPlayer/) | libmpv through `HanumanInstitute.LibMpv` | libmpv renders into the `MpvView` control | libmpv |
 
-All three projects are proof-of-concept applications, not reusable controls or NuGet packages.
+The common look (colours, sizes, icons and styles) is in one shared project, [PlayerStyles](PlayerStyles/).
+
+All three players are proof-of-concept applications, not reusable controls or NuGet packages.
 
 ## Features
 
@@ -18,6 +20,14 @@ All three projects are proof-of-concept applications, not reusable controls or N
 - Show the current position and the duration
 
 FFmpegPlayer also updates the picture while the slider is being dragged. The other two seek when the slider is released.
+
+## Known limitations
+
+Files that cannot be played, for example a damaged video or another file type renamed to `.avi`, are not fully handled. This is outside the scope of the proof of concept.
+
+- FFmpegPlayer rejects such a file and stays on the welcome screen.
+- GStreamerPlayer and MpvPlayer treat it as an open video: the welcome screen disappears and the play button is enabled, but there is nothing to play.
+- None of the players shows an error message in the window.
 
 ## Requirements
 
@@ -69,6 +79,20 @@ Each application has the same main files:
 | `*PlayerEngine.cs` | Wraps the media backend: open, play, pause, seek, position and duration events |
 | `MainWindowViewModel.cs` | Player state and commands for the UI |
 | `MainWindow.axaml` | Video area and controls |
+
+All three applications reference `PlayerStyles`. A change there applies to every player:
+
+| File | Purpose |
+| --- | --- |
+| `Values.axaml` | Colours, font sizes, element sizes, margins, padding, spacing and rounded corners |
+| `Icons.axaml` | Icon shapes for `PathIcon` |
+| `Styles.axaml` | Style classes built from the values and icons, for example `Classes="primary"` for the play button |
+
+Each application loads it in `App.axaml`, after `FluentTheme`:
+
+```xml
+<StyleInclude Source="avares://PlayerStyles/Styles.axaml" />
+```
 
 The design of the FFmpeg player (audio/video synchronization, seeking, threading) is described in [FFmpegPlayer/README.md](FFmpegPlayer/README.md).
 
