@@ -105,6 +105,7 @@ public class GStreamerPlayerEngine : IDisposable
 
         sink.EmitSignals = true;
         sink.NewSample += OnNewSample;
+        sink.NewPreroll += OnNewPreroll;
         
         // Set caps on appsink to force RGBA
         var caps = Gst.Caps.FromString("video/x-raw,format=RGBA");
@@ -178,7 +179,20 @@ public class GStreamerPlayerEngine : IDisposable
     private void OnNewSample(object sender, Gst.App.NewSampleArgs args)
     {
         var sink = (Gst.App.AppSink)sender;
-        using (var sample = sink.PullSample())
+        ShowSample(sink, sink.PullSample());
+    }
+
+    // While paused, GStreamer delivers the frame as a preroll instead of a sample.
+    // This happens after opening a file and after seeking in a paused video.
+    private void OnNewPreroll(object sender, Gst.App.NewPrerollArgs args)
+    {
+        var sink = (Gst.App.AppSink)sender;
+        ShowSample(sink, sink.PullPreroll());
+    }
+
+    private void ShowSample(Gst.App.AppSink sink, Gst.Sample? sample)
+    {
+        using (sample)
         {
             if (sample == null) return;
             
@@ -201,7 +215,7 @@ public class GStreamerPlayerEngine : IDisposable
                 {
                     try
                     {
-                        UpdateBitmapBuffer(map.Data, (long)map.Size, width, height);
+                        UpdateBitmapBuffer(sink, map.Data, (long)map.Size, width, height);
                     }
                     finally
                     {
@@ -212,7 +226,7 @@ public class GStreamerPlayerEngine : IDisposable
         }
     }
 
-    private void UpdateBitmapBuffer(byte[] srcData, long srcSize, int width, int height)
+    private void UpdateBitmapBuffer(Gst.App.AppSink sink, byte[] srcData, long srcSize, int width, int height)
     {
         lock (_bitmapLock)
         {
@@ -223,25 +237,39 @@ public class GStreamerPlayerEngine : IDisposable
                 {
                     lock (_bitmapLock)
                     {
-                        _bitmap?.Dispose();
-                        _bitmap = new WriteableBitmap(
-                            new PixelSize(width, height),
-                            new Vector(96, 96),
-                            PixelFormat.Rgba8888,
-                            AlphaFormat.Premul);
+                        // Another file was opened in the meantime, so this frame is outdated
+                        if (sink != _appsink) return;
+
+                        if (_bitmap == null || _bitmap.PixelSize.Width != width || _bitmap.PixelSize.Height != height)
+                        {
+                            _bitmap?.Dispose();
+                            _bitmap = new WriteableBitmap(
+                                new PixelSize(width, height),
+                                new Vector(96, 96),
+                                PixelFormat.Rgba8888,
+                                AlphaFormat.Premul);
+                        }
+                        CopyFrame(_bitmap, srcData, srcSize);
                     }
+
+                    FrameReady?.Invoke(this.Bitmap!);
                 });
-                return; // Skip this frame while creating bitmap
+                return; // The frame is shown once the bitmap is created
             }
             
-            using (var locked = _bitmap.Lock())
-            {
-                int length = Math.Min((int)srcSize, locked.RowBytes * height);
-                System.Runtime.InteropServices.Marshal.Copy(srcData, 0, locked.Address, length);
-            }
+            CopyFrame(_bitmap, srcData, srcSize);
         }
 
         FrameReady?.Invoke(this.Bitmap!);
+    }
+
+    private static void CopyFrame(WriteableBitmap bitmap, byte[] srcData, long srcSize)
+    {
+        using (var locked = bitmap.Lock())
+        {
+            int length = Math.Min((int)srcSize, locked.RowBytes * bitmap.PixelSize.Height);
+            System.Runtime.InteropServices.Marshal.Copy(srcData, 0, locked.Address, length);
+        }
     }
 
     public void PollBus()
