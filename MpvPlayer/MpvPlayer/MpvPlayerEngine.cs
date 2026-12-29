@@ -9,6 +9,7 @@ public class MpvPlayerEngine : IDisposable
     private double _durationSeconds;
     private double _positionSeconds;
     private bool _isPlaying;
+    private bool _pausedAtEnd;
     private string? _currentFilePath;
 
     public event Action<double>? PositionChanged;
@@ -28,6 +29,10 @@ public class MpvPlayerEngine : IDisposable
     public void SetContext(MpvContext context)
     {
         _mpv = context;
+
+        // Without this option, mpv unloads the file at the end and it cannot be played again.
+        // It is set by name, because MpvContext.KeepOpen.Set has no effect in LibMpv 0.10.1.
+        _mpv.SetPropertyString("keep-open", "yes");
     }
 
     public void Open(string filePath)
@@ -43,6 +48,13 @@ public class MpvPlayerEngine : IDisposable
         // Otherwise the slider keeps the position of the previous file.
         PositionChanged?.Invoke(0);
 
+        // A new file starts playing, unless the user paused the previous one
+        if (_pausedAtEnd)
+        {
+            _pausedAtEnd = false;
+            _mpv.Pause.Set(false);
+        }
+
         // Load the file
         _mpv.LoadFile(filePath).Invoke();
     }
@@ -53,6 +65,7 @@ public class MpvPlayerEngine : IDisposable
         {
             _mpv.Pause.Set(false);
             _isPlaying = true;
+            _pausedAtEnd = false;
             PlayStateChanged?.Invoke(true);
         }
     }
@@ -95,6 +108,15 @@ public class MpvPlayerEngine : IDisposable
 
     private void ReadPlaybackState(MpvContext mpv)
     {
+        // End of the video: pause and go back to the start
+        if (_isPlaying && mpv.EofReached.Get() == true)
+        {
+            Pause();
+            Seek(0);
+            _pausedAtEnd = true;
+            return;
+        }
+
         // Update play state
         bool paused = mpv.Pause.Get() ?? true;
         bool playing = !paused;

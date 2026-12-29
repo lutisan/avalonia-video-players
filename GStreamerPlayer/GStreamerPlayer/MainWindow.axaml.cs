@@ -21,7 +21,8 @@ public partial class MainWindow : Window
         DataContext = vm;
 
         // Register custom event handlers for Slider to handle manual seeking correctly
-        PositionSlider.AddHandler(PointerPressedEvent, Slider_PointerPressed, RoutingStrategies.Bubble, true);
+        // Tunnel: the seek must start before the slider changes its value
+        PositionSlider.AddHandler(PointerPressedEvent, Slider_PointerPressed, RoutingStrategies.Tunnel, true);
         PositionSlider.AddHandler(PointerReleasedEvent, Slider_PointerReleased, RoutingStrategies.Bubble, true);
 
         // Subscribe to FrameReady to force Image control redraw in Avalonia

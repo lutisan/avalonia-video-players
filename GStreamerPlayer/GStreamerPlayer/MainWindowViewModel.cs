@@ -11,6 +11,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly GStreamerPlayerEngine _engine;
     private readonly DispatcherTimer _timer;
+    private bool _isUpdatingPositionFromEngine;
+    private bool _isDragging;
 
     [ObservableProperty]
     private string? _currentFilePath;
@@ -64,7 +66,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         Dispatcher.UIThread.Post(() =>
         {
+            _isUpdatingPositionFromEngine = true;
             Position = seconds;
+            _isUpdatingPositionFromEngine = false;
         });
     }
 
@@ -79,6 +83,12 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     partial void OnPositionChanged(double value)
     {
         UpdateTimeLabel();
+
+        // The user moved the slider with the keyboard. With the mouse, the seek happens on release.
+        if (!_isUpdatingPositionFromEngine && !_isDragging)
+        {
+            Seek(value);
+        }
     }
 
     partial void OnDurationChanged(double value)
@@ -128,6 +138,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void StartSeeking()
     {
         if (!IsVideoLoaded) return;
+        _isDragging = true;
         _timer.Stop();
         _wasPlayingBeforeSeek = IsPlaying;
         if (IsPlaying)
@@ -139,6 +150,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void CompleteSeek(double seconds)
     {
         if (!IsVideoLoaded) return;
+        _isDragging = false;
         _engine.Seek(seconds);
         _timer.Start();
         if (_wasPlayingBeforeSeek)
