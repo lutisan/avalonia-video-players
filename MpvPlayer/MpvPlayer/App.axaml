@@ -6,25 +6,6 @@
 
     <Application.Styles>
         <FluentTheme />
-
-        <!-- FluentTheme replaces a button's own colours on hover and press, so set those states here. -->
-        <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#3D3D3D" />
-            <Setter Property="Foreground" Value="#FFFFFF" />
-        </Style>
-        <Style Selector="Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#4A4A4A" />
-            <Setter Property="Foreground" Value="#FFFFFF" />
-        </Style>
-
-        <!-- Blue play/pause button -->
-        <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#2563EB" />
-            <Setter Property="Foreground" Value="#FFFFFF" />
-        </Style>
-        <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#1D4ED8" />
-            <Setter Property="Foreground" Value="#FFFFFF" />
-        </Style>
+        <StyleInclude Source="avares://PlayerStyles/Styles.axaml" />
     </Application.Styles>
 </Application>

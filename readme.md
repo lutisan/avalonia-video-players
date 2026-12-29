@@ -8,7 +8,9 @@ Three implementations of a video player for [Avalonia UI](https://avaloniaui.net
 | [GStreamerPlayer](GStreamerPlayer/) | GStreamer through `GstSharpBundle` | `playbin` delivers RGBA frames to an `appsink`, which are copied to a `WriteableBitmap` | GStreamer |
 | [MpvPlayer](MpvPlayer/) | libmpv through `HanumanInstitute.LibMpv` | libmpv renders into the `MpvView` control | libmpv |
 
-All three projects are proof-of-concept applications, not reusable controls or NuGet packages.
+The common look (colours, sizes, icons and styles) is in one shared project, [PlayerStyles](PlayerStyles/).
+
+All three players are proof-of-concept applications, not reusable controls or NuGet packages.
 
 ## Features
 
@@ -69,6 +71,20 @@ Each application has the same main files:
 | `*PlayerEngine.cs` | Wraps the media backend: open, play, pause, seek, position and duration events |
 | `MainWindowViewModel.cs` | Player state and commands for the UI |
 | `MainWindow.axaml` | Video area and controls |
+
+All three applications reference `PlayerStyles`. A change there applies to every player:
+
+| File | Purpose |
+| --- | --- |
+| `Values.axaml` | Colours, font sizes, element sizes, margins, padding, spacing and rounded corners |
+| `Icons.axaml` | Icon shapes for `PathIcon` |
+| `Styles.axaml` | Style classes built from the values and icons, for example `Classes="primary"` for the play button |
+
+Each application loads it in `App.axaml`, after `FluentTheme`:
+
+```xml
+<StyleInclude Source="avares://PlayerStyles/Styles.axaml" />
+```
 
 The design of the FFmpeg player (audio/video synchronization, seeking, threading) is described in [FFmpegPlayer/README.md](FFmpegPlayer/README.md).
 
