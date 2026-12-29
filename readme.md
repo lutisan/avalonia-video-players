@@ -16,8 +16,9 @@ All three players are proof-of-concept applications, not reusable controls or Nu
 
 - Open a video file (`mp4`, `mkv`, `avi`, `mov`, `webm`)
 - Play and pause
-- Seek with the position slider
+- Seek with the position slider, using the mouse or the arrow keys
 - Show the current position and the duration
+- Pause and go back to the start at the end of the video
 
 FFmpegPlayer also updates the picture while the slider is being dragged. The other two seek when the slider is released.
 

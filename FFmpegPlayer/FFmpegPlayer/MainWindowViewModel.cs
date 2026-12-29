@@ -113,6 +113,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             {
                 Marshal.Copy(frameData, 0, locked.Address, frameData.Length);
             }
+            _engine.ReturnFrameBuffer(frameData);
 
             // Trigger UI update
             var temp = VideoSource;

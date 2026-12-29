@@ -27,9 +27,10 @@ The goal of this PoC is to achieve smooth, frame-accurate seeking and reliable A
   - **Frame Dropping**: If multiple frames are ready in the queue, late frames are automatically discarded to keep up with the master clock, preventing video drift.
 
 ### 4. Backpressure & Queue Control
-- To prevent memory bloat, a backpressure guard is active in the decoding loop:
-  - If both the video frame queue has more than 30 frames AND the audio buffer has more than 400KB of samples, the decoding loop sleeps (`Thread.Sleep(10)`).
-  - This ensures neither buffer starves the other, maintaining optimal memory usage.
+- Decoded pictures are large (about 8 MB at 1080p), so only 10 of them wait for display. Their buffers are used again for later frames.
+- Reading continues until about 2.3 seconds of audio (400 KB) are buffered. Video packets read in the meantime wait in their compressed form, which needs little memory.
+- When both are filled, the decoding loop sleeps (`Thread.Sleep(10)`).
+- If the audio track is shorter than the video, the rest is filled with silence, because the audio is the master clock.
 
 ### 5. Concurrency & Thread Safety
 - Direct FFmpeg context calls are not thread-safe. A dedicated lock object (`_ffmpegLock`) synchronizes access to demuxing, decoding, and seeking operations between the background decoding task thread and the UI thread (which handles seeking and disposal).
@@ -39,9 +40,10 @@ To avoid desynchronization or fast-forward catchup after seeking, the player imp
 - **Immediate Pause**: Initiating a seek (via slider drag, track click, or keyboard arrows) immediately pauses playback and halts the stopwatch/audio device.
 - **Media Discarding**:
   - **Audio**: All decoded audio samples with a PTS older than the seek target are discarded to prevent pre-seek audio bleed.
-  - **Video**: Video frames older than `seekTarget - 80ms` are discarded to quickly skip leading keyframes returned by FFmpeg's backward seek (`av_seek_frame`).
-- **Pre-roll Render**: The first video frame meeting or exceeding the seek target is rendered immediately to the UI. This provides real-time frame updating under the cursor during active slider dragging.
+  - **Video**: FFmpeg's backward seek (`av_seek_frame`) goes to a keyframe before the target. The frames from there are decoded, but not converted or shown.
+- **Pre-roll Render**: The last video frame that starts at or before the seek target is rendered immediately to the UI. This provides real-time frame updating under the cursor during active slider dragging.
 - **Auto-resume**: Once the seek target frame is rendered, playback automatically resumes *only* if the player was playing before the seek and the user is not actively dragging the slider.
+- **End of Video**: The player pauses and goes back to the start.
 
 ---
 

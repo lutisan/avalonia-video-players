@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -24,7 +25,18 @@ public class FFmpegPlayerEngine : IDisposable
         ffmpeg.RootPath = AppContext.BaseDirectory;
     }
 
+    // Decoding stops when this many pictures wait for display. A decoded 1080p picture takes about 8 MB.
+    private const int MaxVideoFrames = 10;
+    // Reading continues until this much audio is buffered (about 2.3 seconds)
+    private const int MinAudioBytes = 400000;
+    // If the audio is this far behind the video in the file, the gap is filled with silence
+    private const double MaxAudioGapSeconds = 3;
+    // Compensates rounding when a seek target is compared with the time of a frame
+    private const double SeekToleranceSeconds = 0.001;
+
     private readonly object _ffmpegLock = new();
+    // Protects the play/pause/seek state, which is used by the UI thread and the decoding thread
+    private readonly object _playbackLock = new();
     private unsafe AVFormatContext* _pFormatContext = null;
     private unsafe AVCodecContext* _pVideoCodecContext = null;
     private unsafe AVCodecContext* _pAudioCodecContext = null;
@@ -41,6 +53,14 @@ public class FFmpegPlayerEngine : IDisposable
 
     // Video Output queue
     private readonly ConcurrentQueue<VideoFrame> _videoFrames = new();
+    // Picture buffers that can be used again. A new buffer for each frame would fill the memory quickly.
+    private readonly ConcurrentBag<byte[]> _freeFrameBuffers = new();
+
+    // Compressed video packets that wait for decoding (AVPacket pointers, protected by _ffmpegLock)
+    private readonly Queue<IntPtr> _videoPackets = new();
+    private double _lastVideoPacketSeconds;
+    private bool _endOfFile;
+    private volatile bool _videoFinished;
 
     // Fallback clock for video-only files
     private readonly Stopwatch _stopwatch = new();
@@ -48,16 +68,18 @@ public class FFmpegPlayerEngine : IDisposable
     // Threading & playback control
     private Task? _decodingTask;
     private CancellationTokenSource? _decodingTaskCancellation;
-    private bool _isPlaying;
+    private volatile bool _isPlaying;
     private string? _currentFilePath;
     private double _durationSeconds;
     private double _positionSeconds;
 
     // Seek / drag refinement states
-    private bool _isSeeking;
+    private volatile bool _isSeeking;
     private double _seekTargetSeconds;
-    private bool _isDragging;
+    private volatile bool _isDragging;
     private bool _wasPlayingBeforeSeek;
+    // The last decoded frame that is not after the seek target
+    private unsafe AVFrame* _pSeekCandidate = null;
 
     public event Action<double>? PositionChanged;
     public event Action<double>? DurationChanged;
@@ -220,54 +242,78 @@ public class FFmpegPlayerEngine : IDisposable
 
     public unsafe void Play()
     {
-        if (_pFormatContext == null) return;
-        if (!_isPlaying)
+        lock (_playbackLock)
         {
-            _isPlaying = true;
-            if (_wasapiOut != null)
+            if (_pFormatContext == null) return;
+            _wasPlayingBeforeSeek = false;
+            if (!_isPlaying)
             {
-                _wasapiOut.Play();
+                _isPlaying = true;
+                if (_wasapiOut != null)
+                {
+                    _wasapiOut.Play();
+                }
+                else
+                {
+                    _stopwatch.Start();
+                }
+                PlayStateChanged?.Invoke(true);
             }
-            else
-            {
-                _stopwatch.Start();
-            }
-            PlayStateChanged?.Invoke(true);
         }
     }
 
     public void Pause()
     {
-        if (_isPlaying)
+        lock (_playbackLock)
         {
-            _isPlaying = false;
-            if (_wasapiOut != null)
+            if (_isPlaying)
             {
-                _wasapiOut.Pause();
+                _isPlaying = false;
+                if (_wasapiOut != null)
+                {
+                    _wasapiOut.Pause();
+                }
+                else
+                {
+                    _stopwatch.Stop();
+                }
+                PlayStateChanged?.Invoke(false);
             }
-            else
-            {
-                _stopwatch.Stop();
-            }
-            PlayStateChanged?.Invoke(false);
         }
     }
 
     public unsafe void StartSeek(bool isDragging)
     {
-        if (_pFormatContext == null) return;
-        _wasPlayingBeforeSeek = _isPlaying;
-        _isDragging = isDragging;
-        Pause();
+        lock (_playbackLock)
+        {
+            if (_pFormatContext == null) return;
+
+            // A new seek can start before the previous one has resumed playback.
+            // The player is paused then, but it must still resume after the last seek.
+            _wasPlayingBeforeSeek |= _isPlaying;
+            _isDragging = isDragging;
+            Pause();
+        }
     }
 
-    public unsafe void CompleteSeek()
+    public void CompleteSeek()
     {
-        if (_pFormatContext == null) return;
         _isDragging = false;
-        if (!_isSeeking && _wasPlayingBeforeSeek)
+        ResumeAfterSeek();
+    }
+
+    /// <summary>
+    /// Continues playback if the player was playing before the seek,
+    /// the target frame is shown and the user is not dragging the slider.
+    /// </summary>
+    private void ResumeAfterSeek()
+    {
+        lock (_playbackLock)
         {
-            Play();
+            if (_wasPlayingBeforeSeek && !_isSeeking && !_isDragging)
+            {
+                Play();
+            }
         }
     }
 
@@ -284,7 +330,7 @@ public class FFmpegPlayerEngine : IDisposable
             _seekTargetSeconds = seekTimeSeconds;
 
             // Clear queues & buffers
-            while (_videoFrames.TryDequeue(out _)) { }
+            ClearVideoQueues();
             if (_bufferedWaveProvider != null)
             {
                 _bufferedWaveProvider.ClearBuffer();
@@ -295,9 +341,11 @@ public class FFmpegPlayerEngine : IDisposable
 
             if (_pFormatContext != null)
             {
-                // Perform FFmpeg demuxer seek to closest keyframe before seek position
-                long targetValue = (long)(seekTimeSeconds * ffmpeg.AV_TIME_BASE);
-                ffmpeg.av_seek_frame(_pFormatContext, -1, targetValue, ffmpeg.AVSEEK_FLAG_BACKWARD);
+                // Perform FFmpeg demuxer seek to closest keyframe before seek position.
+                // The time is rounded down, so the seek never lands on a frame after the target.
+                var timeBase = _pFormatContext->streams[_videoStreamIndex]->time_base;
+                long targetValue = (long)Math.Floor(seekTimeSeconds * timeBase.den / timeBase.num);
+                ffmpeg.av_seek_frame(_pFormatContext, _videoStreamIndex, targetValue, ffmpeg.AVSEEK_FLAG_BACKWARD);
 
                 // Flush decoder buffers to avoid artifacts from old packets
                 if (_pVideoCodecContext != null) ffmpeg.avcodec_flush_buffers(_pVideoCodecContext);
@@ -357,6 +405,7 @@ public class FFmpegPlayerEngine : IDisposable
             if (frame.PresentationTimeSeconds < _audioClockOffset - 0.05)
             {
                 _videoFrames.TryDequeue(out _);
+                ReturnFrameBuffer(frame.Data);
                 continue;
             }
 
@@ -371,6 +420,7 @@ public class FFmpegPlayerEngine : IDisposable
                 // This ensures the renderer catches up instantly if decoding fell behind.
                 if (_videoFrames.TryPeek(out var nextFrame) && nextFrame.PresentationTimeSeconds <= audioTime)
                 {
+                    ReturnFrameBuffer(frame.Data);
                     continue; 
                 }
 
@@ -384,6 +434,13 @@ public class FFmpegPlayerEngine : IDisposable
                 break;
             }
         }
+
+        // End of the video: pause and go back to the start
+        if (_isPlaying && !_isSeeking && _videoFinished && _videoFrames.IsEmpty && audioTime >= _durationSeconds)
+        {
+            Pause();
+            Seek(0);
+        }
     }
 
     private unsafe void DecodingLoop(CancellationToken token)
@@ -392,6 +449,7 @@ public class FFmpegPlayerEngine : IDisposable
         AVPacket* pPacket = ffmpeg.av_packet_alloc();
         AVFrame* pFrame = ffmpeg.av_frame_alloc();
         AVFrame* pConvertedFrame = ffmpeg.av_frame_alloc();
+        _pSeekCandidate = ffmpeg.av_frame_alloc();
 
         // Configure the converted frame format to BGRA (matching Avalonia's rendering expectations)
         pConvertedFrame->format = (int)AVPixelFormat.AV_PIX_FMT_BGRA;
@@ -399,203 +457,58 @@ public class FFmpegPlayerEngine : IDisposable
         pConvertedFrame->height = _pVideoCodecContext->height;
         ffmpeg.av_frame_get_buffer(pConvertedFrame, 32);
 
-        int videoWidth = _pVideoCodecContext->width;
-        int videoHeight = _pVideoCodecContext->height;
-        int videoBufferSize = videoWidth * videoHeight * 4; // BGRA format uses 4 bytes per pixel
-
         byte[] audioResampleBuffer = new byte[192000]; // Buffer for resampled audio samples
 
         try
         {
             while (!token.IsCancellationRequested)
             {
-                // Backpressure: pause decoding when the buffers are sufficiently filled.
-                // This prevents memory bloat while preserving smooth playback.
-                if (_videoFrames.Count > 30 && (_bufferedWaveProvider == null || _bufferedWaveProvider.BufferedBytes > 400000))
-                {
-                    Thread.Sleep(10);
-                    continue;
-                }
+                bool isIdle = false;
 
-                int readResult = 0;
-                bool isVideoPacket = false;
-                bool isAudioPacket = false;
-
-                // Read the next frame/packet of the stream.
-                // Wrapped in _ffmpegLock to prevent race conditions with seeking and disposal.
+                // One step is done completely inside the lock. A seek can only happen between two steps,
+                // so a packet read before the seek is never decoded after it.
                 lock (_ffmpegLock)
                 {
                     if (_pFormatContext == null) break;
 
-                    readResult = ffmpeg.av_read_frame(_pFormatContext, pPacket);
-                    if (readResult >= 0)
+                    bool needsVideo = _videoFrames.Count < MaxVideoFrames;
+                    bool needsAudio = _bufferedWaveProvider != null && _bufferedWaveProvider.BufferedBytes < MinAudioBytes;
+
+                    if (needsVideo && _videoPackets.TryDequeue(out var queuedPacket))
                     {
-                        if (pPacket->stream_index == _videoStreamIndex && _pVideoCodecContext != null)
+                        var pQueuedPacket = (AVPacket*)queuedPacket;
+                        DecodeVideoPacket(pQueuedPacket, pFrame, pConvertedFrame);
+                        ffmpeg.av_packet_free(&pQueuedPacket);
+                    }
+                    else if (needsVideo && _endOfFile && !_videoFinished)
+                    {
+                        // An empty packet makes the decoder return the last frames it still holds
+                        DecodeVideoPacket(null, pFrame, pConvertedFrame);
+                        if (_isSeeking)
                         {
-                            isVideoPacket = true;
+                            // The seek target is after the last frame, so show the last frame
+                            ShowSeekResult(pConvertedFrame);
                         }
-                        else if (pPacket->stream_index == _audioStreamIndex && _pAudioCodecContext != null && _pSwrContext != null && _bufferedWaveProvider != null)
-                        {
-                            isAudioPacket = true;
-                        }
+                        _videoFinished = true;
+                    }
+                    else if (needsAudio && IsAudioMissing())
+                    {
+                        AddSilence();
+                    }
+                    else if (!_endOfFile && (needsVideo || needsAudio))
+                    {
+                        ReadPacket(pPacket, pFrame, ref audioResampleBuffer);
+                    }
+                    else
+                    {
+                        isIdle = true;
                     }
                 }
 
-                if (readResult < 0)
+                if (isIdle)
                 {
-                    // End of file or read error. Sleep briefly to keep thread alive for seeks.
-                    Thread.Sleep(50);
-                    continue;
-                }
-
-                if (isVideoPacket)
-                {
-                    lock (_ffmpegLock)
-                    {
-                        if (_pVideoCodecContext == null || _pSwsContext == null)
-                        {
-                            ffmpeg.av_packet_unref(pPacket);
-                            continue;
-                        }
-
-                        // Send the video packet to the decoder.
-                        if (ffmpeg.avcodec_send_packet(_pVideoCodecContext, pPacket) >= 0)
-                        {
-                            // Receive decoded frame(s) from the decoder.
-                            while (ffmpeg.avcodec_receive_frame(_pVideoCodecContext, pFrame) >= 0)
-                            {
-                                // Convert video frame from native decoder format (e.g. YUV) to BGRA format.
-                                ffmpeg.sws_scale(
-                                    _pSwsContext,
-                                    pFrame->data,
-                                    pFrame->linesize,
-                                    0,
-                                    videoHeight,
-                                    pConvertedFrame->data,
-                                    pConvertedFrame->linesize);
-
-                                byte[] frameData = new byte[videoBufferSize];
-                                // FFmpeg pads each row to a 32-byte boundary, so rows can be longer than width * 4.
-                                // Copy row by row to drop the padding; otherwise the picture is skewed.
-                                int rowSize = videoWidth * 4;
-                                int sourceStride = pConvertedFrame->linesize[0];
-                                for (int row = 0; row < videoHeight; row++)
-                                {
-                                    Marshal.Copy((IntPtr)(pConvertedFrame->data[0] + row * sourceStride), frameData, row * rowSize, rowSize);
-                                }
-
-                                // Calculate the frame's Presentation Time Stamp (PTS) in seconds.
-                                double pts = 0;
-                                if (pFrame->best_effort_timestamp != ffmpeg.AV_NOPTS_VALUE)
-                                {
-                                    var tb = _pFormatContext->streams[_videoStreamIndex]->time_base;
-                                    pts = pFrame->best_effort_timestamp * (double)tb.num / tb.den;
-                                }
-
-                                // Handle seeking states:
-                                if (_isSeeking)
-                                {
-                                    // Skip video frames before the seek target to catch up quickly.
-                                    if (pts < _seekTargetSeconds - 0.08)
-                                    {
-                                        continue;
-                                    }
-
-                                    // Render target frame immediately so the UI updates during dragging/seeks.
-                                    _isSeeking = false;
-                                    VideoFrameDecoded?.Invoke(frameData);
-
-                                    // Resume playback if the player was playing before the seek and the user is not actively dragging.
-                                    if (_wasPlayingBeforeSeek && !_isDragging)
-                                    {
-                                        Task.Run(() => Play());
-                                    }
-
-                                    continue;
-                                }
-
-                                // Enqueue the decoded frame for sync playback.
-                                _videoFrames.Enqueue(new VideoFrame
-                                {
-                                    Data = frameData,
-                                    PresentationTimeSeconds = pts
-                                });
-                            }
-                        }
-                    }
-                }
-                else if (isAudioPacket)
-                {
-                    lock (_ffmpegLock)
-                    {
-                        if (_pAudioCodecContext == null || _pSwrContext == null)
-                        {
-                            ffmpeg.av_packet_unref(pPacket);
-                            continue;
-                        }
-
-                        // Send the audio packet to the decoder.
-                        if (ffmpeg.avcodec_send_packet(_pAudioCodecContext, pPacket) >= 0)
-                        {
-                            // Receive decoded audio frame(s) from the decoder.
-                            while (ffmpeg.avcodec_receive_frame(_pAudioCodecContext, pFrame) >= 0)
-                            {
-                                // Calculate the audio frame's PTS.
-                                double pts = 0;
-                                if (pFrame->best_effort_timestamp != ffmpeg.AV_NOPTS_VALUE)
-                                {
-                                    var tb = _pFormatContext->streams[_audioStreamIndex]->time_base;
-                                    pts = pFrame->best_effort_timestamp * (double)tb.num / tb.den;
-                                }
-
-                                // Discard audio before the seek target to prevent out-of-sync audio bleed.
-                                if (_isSeeking && pts < _seekTargetSeconds)
-                                {
-                                    continue;
-                                }
-
-                                long delay = ffmpeg.swr_get_delay(_pSwrContext, pFrame->sample_rate);
-                                int outSamples = (int)ffmpeg.av_rescale_rnd(
-                                    delay + pFrame->nb_samples,
-                                    44100,
-                                    pFrame->sample_rate,
-                                    AVRounding.AV_ROUND_UP);
-
-                                int bufferSizeNeeded = outSamples * 2 * 2;
-                                if (audioResampleBuffer.Length < bufferSizeNeeded)
-                                {
-                                    Array.Resize(ref audioResampleBuffer, bufferSizeNeeded);
-                                }
-
-                                fixed (byte* pOut = audioResampleBuffer)
-                                {
-                                    byte*[] outPtrs = new byte*[] { pOut };
-                                    fixed (byte** ppOut = outPtrs)
-                                    {
-                                        byte** ppIn = (byte**)pFrame->extended_data;
-                                        int converted = ffmpeg.swr_convert(
-                                            _pSwrContext,
-                                            ppOut,
-                                            outSamples,
-                                            ppIn,
-                                            pFrame->nb_samples);
-
-                                        if (converted > 0)
-                                        {
-                                            int bytesWritten = converted * 2 * 2;
-                                            _bufferedWaveProvider?.AddSamples(audioResampleBuffer, 0, bytesWritten);
-                                            Interlocked.Add(ref _totalBytesWritten, bytesWritten);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                lock (_ffmpegLock)
-                {
-                    ffmpeg.av_packet_unref(pPacket);
+                    // Enough data is prepared, or the end of the file is reached. Keep the thread alive for seeks.
+                    Thread.Sleep(10);
                 }
             }
         }
@@ -608,15 +521,251 @@ public class FFmpegPlayerEngine : IDisposable
             ffmpeg.av_packet_free(&pPacket);
             ffmpeg.av_frame_free(&pFrame);
             ffmpeg.av_frame_free(&pConvertedFrame);
+            lock (_ffmpegLock)
+            {
+                var pCandidate = _pSeekCandidate;
+                ffmpeg.av_frame_free(&pCandidate);
+                _pSeekCandidate = null;
+            }
         }
+    }
+
+    /// <summary>
+    /// Reads the next packet of the file. Audio is decoded immediately, video waits in the packet queue.
+    /// </summary>
+    private unsafe void ReadPacket(AVPacket* pPacket, AVFrame* pFrame, ref byte[] audioResampleBuffer)
+    {
+        if (ffmpeg.av_read_frame(_pFormatContext, pPacket) < 0)
+        {
+            // End of file or read error
+            _endOfFile = true;
+            return;
+        }
+
+        if (pPacket->stream_index == _videoStreamIndex)
+        {
+            _videoPackets.Enqueue((IntPtr)ffmpeg.av_packet_clone(pPacket));
+            if (pPacket->dts != ffmpeg.AV_NOPTS_VALUE)
+            {
+                var tb = _pFormatContext->streams[_videoStreamIndex]->time_base;
+                _lastVideoPacketSeconds = pPacket->dts * (double)tb.num / tb.den;
+            }
+        }
+        else if (pPacket->stream_index == _audioStreamIndex && _pAudioCodecContext != null && _pSwrContext != null && _bufferedWaveProvider != null)
+        {
+            DecodeAudioPacket(pPacket, pFrame, ref audioResampleBuffer);
+        }
+
+        ffmpeg.av_packet_unref(pPacket);
+    }
+
+    private unsafe void DecodeVideoPacket(AVPacket* pPacket, AVFrame* pFrame, AVFrame* pConvertedFrame)
+    {
+        // Send the video packet to the decoder.
+        if (ffmpeg.avcodec_send_packet(_pVideoCodecContext, pPacket) < 0) return;
+
+        // Receive decoded frame(s) from the decoder.
+        while (ffmpeg.avcodec_receive_frame(_pVideoCodecContext, pFrame) >= 0)
+        {
+            // Calculate the frame's Presentation Time Stamp (PTS) in seconds.
+            double pts = 0;
+            if (pFrame->best_effort_timestamp != ffmpeg.AV_NOPTS_VALUE)
+            {
+                var tb = _pFormatContext->streams[_videoStreamIndex]->time_base;
+                pts = pFrame->best_effort_timestamp * (double)tb.num / tb.den;
+            }
+
+            if (_isSeeking)
+            {
+                // The picture at the seek target is the last frame that starts at or before the target.
+                // It is known only when the first later frame arrives, so keep each frame until then.
+                bool isAfterTarget = pts > _seekTargetSeconds + SeekToleranceSeconds;
+                if (!isAfterTarget || _pSeekCandidate->buf[0] == null)
+                {
+                    ffmpeg.av_frame_unref(_pSeekCandidate);
+                    ffmpeg.av_frame_ref(_pSeekCandidate, pFrame);
+                }
+                if (!isAfterTarget) continue;
+
+                // Render target frame immediately so the UI updates during dragging/seeks.
+                ShowSeekResult(pConvertedFrame);
+            }
+
+            // Enqueue the decoded frame for sync playback.
+            _videoFrames.Enqueue(new VideoFrame
+            {
+                Data = ConvertFrame(pFrame, pConvertedFrame),
+                PresentationTimeSeconds = pts
+            });
+        }
+    }
+
+    /// <summary>
+    /// Shows the frame found by the seek and resumes playback if needed.
+    /// </summary>
+    private unsafe void ShowSeekResult(AVFrame* pConvertedFrame)
+    {
+        if (_pSeekCandidate->buf[0] != null)
+        {
+            VideoFrameDecoded?.Invoke(ConvertFrame(_pSeekCandidate, pConvertedFrame));
+            ffmpeg.av_frame_unref(_pSeekCandidate);
+        }
+
+        _isSeeking = false;
+        Task.Run(ResumeAfterSeek);
+    }
+
+    /// <summary>
+    /// Converts a video frame from the native decoder format (e.g. YUV) to BGRA.
+    /// </summary>
+    private unsafe byte[] ConvertFrame(AVFrame* pFrame, AVFrame* pConvertedFrame)
+    {
+        int width = pConvertedFrame->width;
+        int height = pConvertedFrame->height;
+
+        ffmpeg.sws_scale(
+            _pSwsContext,
+            pFrame->data,
+            pFrame->linesize,
+            0,
+            height,
+            pConvertedFrame->data,
+            pConvertedFrame->linesize);
+
+        // FFmpeg pads each row to a 32-byte boundary, so rows can be longer than width * 4.
+        // Copy row by row to drop the padding; otherwise the picture is skewed.
+        int rowSize = width * 4; // BGRA format uses 4 bytes per pixel
+        int sourceStride = pConvertedFrame->linesize[0];
+        if (!_freeFrameBuffers.TryTake(out var frameData) || frameData.Length != rowSize * height)
+        {
+            frameData = new byte[rowSize * height];
+        }
+        for (int row = 0; row < height; row++)
+        {
+            Marshal.Copy((IntPtr)(pConvertedFrame->data[0] + row * sourceStride), frameData, row * rowSize, rowSize);
+        }
+        return frameData;
+    }
+
+    /// <summary>
+    /// Gives a picture buffer from <see cref="VideoFrameDecoded"/> back after its content was copied.
+    /// </summary>
+    public void ReturnFrameBuffer(byte[] frameData)
+    {
+        _freeFrameBuffers.Add(frameData);
+    }
+
+    private unsafe void DecodeAudioPacket(AVPacket* pPacket, AVFrame* pFrame, ref byte[] audioResampleBuffer)
+    {
+        // Send the audio packet to the decoder.
+        if (ffmpeg.avcodec_send_packet(_pAudioCodecContext, pPacket) < 0) return;
+
+        // Receive decoded audio frame(s) from the decoder.
+        while (ffmpeg.avcodec_receive_frame(_pAudioCodecContext, pFrame) >= 0)
+        {
+            // Calculate the audio frame's PTS.
+            double pts = 0;
+            if (pFrame->best_effort_timestamp != ffmpeg.AV_NOPTS_VALUE)
+            {
+                var tb = _pFormatContext->streams[_audioStreamIndex]->time_base;
+                pts = pFrame->best_effort_timestamp * (double)tb.num / tb.den;
+            }
+
+            // Discard audio before the seek target to prevent out-of-sync audio bleed.
+            if (_isSeeking && pts < _seekTargetSeconds)
+            {
+                continue;
+            }
+
+            long delay = ffmpeg.swr_get_delay(_pSwrContext, pFrame->sample_rate);
+            int outSamples = (int)ffmpeg.av_rescale_rnd(
+                delay + pFrame->nb_samples,
+                44100,
+                pFrame->sample_rate,
+                AVRounding.AV_ROUND_UP);
+
+            int bufferSizeNeeded = outSamples * 2 * 2;
+            if (audioResampleBuffer.Length < bufferSizeNeeded)
+            {
+                Array.Resize(ref audioResampleBuffer, bufferSizeNeeded);
+            }
+
+            fixed (byte* pOut = audioResampleBuffer)
+            {
+                byte*[] outPtrs = new byte*[] { pOut };
+                fixed (byte** ppOut = outPtrs)
+                {
+                    byte** ppIn = (byte**)pFrame->extended_data;
+                    int converted = ffmpeg.swr_convert(
+                        _pSwrContext,
+                        ppOut,
+                        outSamples,
+                        ppIn,
+                        pFrame->nb_samples);
+
+                    if (converted > 0)
+                    {
+                        AddAudio(audioResampleBuffer, converted * 2 * 2);
+                    }
+                }
+            }
+        }
+    }
+
+    private void AddAudio(byte[] data, int length)
+    {
+        _bufferedWaveProvider?.AddSamples(data, 0, length);
+        Interlocked.Add(ref _totalBytesWritten, length);
+    }
+
+    /// <summary>
+    /// Checks if the file has no more audio for the current position, for example because the audio track
+    /// is shorter than the video. The audio is the master clock, so the video would stop without it.
+    /// </summary>
+    private bool IsAudioMissing()
+    {
+        double audioEnd = _audioClockOffset + (double)_totalBytesWritten / _bufferedWaveProvider!.WaveFormat.AverageBytesPerSecond;
+        if (_endOfFile) return audioEnd < _durationSeconds;
+        return _lastVideoPacketSeconds > audioEnd + MaxAudioGapSeconds;
+    }
+
+    private void AddSilence()
+    {
+        // 0.1 seconds of 16-bit stereo at 44.1 kHz
+        AddAudio(new byte[17640], 17640);
+    }
+
+    /// <summary>
+    /// Removes all waiting video packets and frames. The caller must hold _ffmpegLock.
+    /// </summary>
+    private unsafe void ClearVideoQueues()
+    {
+        while (_videoPackets.TryDequeue(out var queuedPacket))
+        {
+            var pQueuedPacket = (AVPacket*)queuedPacket;
+            ffmpeg.av_packet_free(&pQueuedPacket);
+        }
+        while (_videoFrames.TryDequeue(out var frame))
+        {
+            ReturnFrameBuffer(frame.Data);
+        }
+
+        if (_pSeekCandidate != null) ffmpeg.av_frame_unref(_pSeekCandidate);
+        _lastVideoPacketSeconds = 0;
+        _endOfFile = false;
+        _videoFinished = false;
     }
 
     public unsafe void Close()
     {
-        Pause();
+        lock (_playbackLock)
+        {
+            Pause();
+            _wasPlayingBeforeSeek = false;
+            _isDragging = false;
+        }
 
         // Stop background thread
-        _isPlaying = false;
         _decodingTaskCancellation?.Cancel();
         try
         {
@@ -628,7 +777,9 @@ public class FFmpegPlayerEngine : IDisposable
         _decodingTask = null;
 
         // Clean queues
-        while (_videoFrames.TryDequeue(out _)) { }
+        ClearVideoQueues();
+        _freeFrameBuffers.Clear();
+        _isSeeking = false;
 
         // Clean NAudio
         if (_wasapiOut != null)
