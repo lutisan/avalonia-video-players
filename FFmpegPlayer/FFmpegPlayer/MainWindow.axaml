@@ -20,7 +20,7 @@
                             IsVisible="{Binding !IsVideoLoaded}">
                     <PathIcon Classes="welcome" />
                     <TextBlock Text="FFmpeg/NAudio Player" Classes="title" HorizontalAlignment="Center" />
-                    <TextBlock Text="Open a video file to begin testing frame-accurate seeking" Classes="subtitle" HorizontalAlignment="Center" />
+                    <TextBlock Text="Open a video file to begin" Classes="subtitle" HorizontalAlignment="Center" />
                     <Button Classes="openVideo" Content="Open Video File" Click="OpenButton_Click" HorizontalAlignment="Center" />
                 </StackPanel>
 
