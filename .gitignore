@@ -1,0 +1,21 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+artifacts/
+
+# IDE files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
+
+# Native libraries. They are downloaded by the setup_native.ps1 scripts;
+# some are larger than GitHub's 100 MB file limit.
+*.dll
+temp_download/
+
+# Logs
+*.log
+*.binlog

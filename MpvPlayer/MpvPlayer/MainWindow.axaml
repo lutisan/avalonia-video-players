@@ -1,0 +1,76 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:local="using:MpvPlayer"
+        xmlns:mpv="clr-namespace:HanumanInstitute.LibMpv.Avalonia;assembly=HanumanInstitute.LibMpv.Avalonia"
+        mc:Ignorable="d" d:DesignWidth="960" d:DesignHeight="600"
+        Width="960" Height="600"
+        x:Class="MpvPlayer.MainWindow"
+        x:DataType="local:MainWindowViewModel"
+        Title="MoveStudy - libmpv PoC Player"
+        Background="#121212"
+        WindowStartupLocation="CenterScreen">
+
+    <Grid RowDefinitions="*,Auto">
+        <!-- Video Viewport / Welcome Screen -->
+        <Border Grid.Row="0" Background="#000000" ClipToBounds="True" CornerRadius="4" Margin="10,10,10,5">
+            <Panel>
+                <!-- Welcome View -->
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="15"
+                            IsVisible="{Binding !IsVideoLoaded}">
+                    <PathIcon Data="M 12 2 C 6.48 2 2 6.48 2 12 C 2 17.52 6.48 22 12 22 C 17.52 22 22 17.52 22 12 C 22 6.48 17.52 2 12 2 z M 10 16.5 L 10 7.5 L 16 12 L 10 16.5 z"
+                               Width="64" Height="64" Foreground="#555555" />
+                    <TextBlock Text="MoveStudy libmpv PoC Player" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" HorizontalAlignment="Center" />
+                    <TextBlock Text="Open a video file to begin testing frame-accurate seeking" FontSize="14" Foreground="#888888" HorizontalAlignment="Center" />
+                    <Button Content="Open Video File" Click="OpenButton_Click" HorizontalAlignment="Center"
+                            Padding="16,8" Background="#2A2A2A" Foreground="#FFFFFF" CornerRadius="4" />
+                </StackPanel>
+
+                <!-- Video View -->
+                <mpv:MpvView Name="MpvVideoView" MpvContext="{Binding MpvContext}" Renderer="Auto"
+                             IsVisible="{Binding IsVideoLoaded}"
+                             HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+            </Panel>
+        </Border>
+
+        <!-- Controls Bar -->
+        <Border Grid.Row="1" Background="#1E1E1E" Height="85" CornerRadius="6" Margin="10,5,10,10" Padding="15,10">
+            <Grid RowDefinitions="Auto,*">
+                <!-- Progress Slider -->
+                <Slider Name="PositionSlider" Grid.Row="0" Margin="0,-5,0,5"
+                        Minimum="0" Maximum="{Binding Duration}" Value="{Binding Position, Mode=TwoWay}"
+                        Foreground="#3B82F6" IsEnabled="{Binding IsVideoLoaded}" />
+
+                <!-- Buttons & Labels -->
+                <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+                    <!-- Left: Open File button -->
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <Button Click="OpenButton_Click" Padding="10,6" Background="#2D2D2D" Foreground="#FFFFFF" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <PathIcon Data="M 20 6 L 12 6 L 10 4 L 4 4 C 2.9 4 2.01 4.9 2.01 6 L 2 18 C 2 19.1 2.9 20 4 20 L 20 20 C 21.1 20 22 19.1 22 18 L 22 8 C 22 6.9 21.1 6 20 6 z" Width="16" Height="16" />
+                                <TextBlock Text="Open File" FontSize="12" />
+                            </StackPanel>
+                        </Button>
+                        <TextBlock Text="{Binding CurrentFilePath}" Foreground="#888888" FontSize="12" VerticalAlignment="Center" MaxWidth="250" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+
+                    <!-- Center: Play/Pause controls -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="15" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Button Command="{Binding TogglePlayPauseCommand}" Width="40" Height="40" CornerRadius="20" Background="#3B82F6" Foreground="#FFFFFF" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                            <Panel>
+                                <!-- Play Icon -->
+                                <PathIcon Data="M 8 5 L 8 19 L 19 12 L 8 5 z" Width="18" Height="18" IsVisible="{Binding !IsPlaying}" />
+                                <!-- Pause Icon -->
+                                <PathIcon Data="M 6 19 L 10 19 L 10 5 L 6 5 L 6 19 z M 14 5 L 14 19 L 18 19 L 18 5 L 14 5 z" Width="18" Height="18" IsVisible="{Binding IsPlaying}" />
+                            </Panel>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- Right: Time label -->
+                    <TextBlock Grid.Column="2" Text="{Binding TimeLabel}" Foreground="#AAAAAA" FontSize="13" FontFamily="Consolas,Monospace,Courier New" VerticalAlignment="Center" />
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

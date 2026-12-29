@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".gitignore" />
+    <File Path="readme.md" />
+  </Folder>
+  <Project Path="FFmpegPlayer/FFmpegPlayer/FFmpegPlayer.csproj" />
+  <Project Path="GStreamerPlayer/GStreamerPlayer/GStreamerPlayer.csproj" />
+  <Project Path="MpvPlayer/MpvPlayer/MpvPlayer.csproj" />
+</Solution>

@@ -1,0 +1,342 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using Gst;
+using Avalonia;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using System.Collections.Generic;
+using Avalonia.Threading;
+
+namespace GStreamerPlayer;
+
+public class GStreamerPlayerEngine : IDisposable
+{
+    private static bool _isInitialized;
+    
+    private static void InitializeGStreamer()
+    {
+        if (_isInitialized) return;
+
+        // Initialize the native GStreamer DLL resolver and paths
+        GstSharpBundle.GStreamerBundle.Initialize();
+
+        // Perform the GStreamer framework initialization (gst_init)
+        Gst.Application.Init();
+
+        _isInitialized = true;
+    }
+
+    private Gst.Pipeline? _pipeline;
+    private Gst.App.AppSink? _appsink;
+    private WriteableBitmap? _bitmap;
+    private readonly object _bitmapLock = new object();
+    private bool _isPlaying;
+    private double _durationSeconds;
+    private double _positionSeconds;
+    private string? _currentFilePath;
+
+    public event Action<WriteableBitmap>? FrameReady;
+    public event Action<double>? PositionChanged;
+    public event Action<double>? DurationChanged;
+    public event Action<bool>? PlayStateChanged;
+
+    public WriteableBitmap? Bitmap
+    {
+        get
+        {
+            lock (_bitmapLock)
+            {
+                return _bitmap;
+            }
+        }
+    }
+
+    public bool IsPlaying => _isPlaying;
+    public double DurationSeconds => _durationSeconds;
+    public double PositionSeconds => _positionSeconds;
+    public string? CurrentFilePath => _currentFilePath;
+
+    public GStreamerPlayerEngine()
+    {
+        InitializeGStreamer();
+    }
+
+    public void Open(string filePath)
+    {
+        lock (_bitmapLock)
+        {
+            _bitmap?.Dispose();
+            _bitmap = null;
+        }
+
+        if (_pipeline != null)
+        {
+            _pipeline.SetState(Gst.State.Null);
+            _pipeline.Dispose();
+            _pipeline = null;
+            _appsink = null;
+        }
+
+        _currentFilePath = filePath;
+        _durationSeconds = 0;
+        _positionSeconds = 0;
+        _isPlaying = false;
+
+        // Build playbin pipeline
+        _pipeline = Gst.ElementFactory.Make("playbin", "playbin") as Gst.Pipeline;
+        if (_pipeline == null)
+        {
+            throw new InvalidOperationException("Failed to create playbin element. Verify GStreamer installation.");
+        }
+
+        // Set URI: playbin expects a URI, so if we have a local path we convert it
+        var uri = new System.Uri(filePath).AbsoluteUri;
+        _pipeline.SetProperty("uri", new GLib.Value(uri));
+
+        // Custom video sink bin (videoconvert ! appsink)
+        var bin = new Gst.Bin("video_sink_bin");
+        var convert = Gst.ElementFactory.Make("videoconvert", "convert");
+        var sink = Gst.ElementFactory.Make("appsink", "video_sink") as Gst.App.AppSink;
+        if (sink == null)
+        {
+            sink = new Gst.App.AppSink("video_sink");
+        }
+
+        sink.EmitSignals = true;
+        sink.NewSample += OnNewSample;
+        
+        // Set caps on appsink to force RGBA
+        var caps = Gst.Caps.FromString("video/x-raw,format=RGBA");
+        sink.SetProperty("caps", new GLib.Value(caps));
+
+        bin.Add(convert, sink);
+        convert.Link(sink);
+
+        // Expose sink pad from convert to playbin
+        var pad = convert.GetStaticPad("sink");
+        var ghostPad = new Gst.GhostPad("sink", pad);
+        ghostPad.SetActive(true);
+        bin.AddPad(ghostPad);
+
+        _pipeline.SetProperty("video-sink", new GLib.Value(bin));
+        _appsink = sink;
+
+        // Start in Paused state (preroll)
+        _pipeline.SetState(Gst.State.Paused);
+    }
+
+    public void Play()
+    {
+        if (_pipeline != null)
+        {
+            _pipeline.SetState(Gst.State.Playing);
+            _isPlaying = true;
+            PlayStateChanged?.Invoke(true);
+        }
+    }
+
+    public void Pause()
+    {
+        if (_pipeline != null)
+        {
+            _pipeline.SetState(Gst.State.Paused);
+            _isPlaying = false;
+            PlayStateChanged?.Invoke(false);
+        }
+    }
+
+    public void Seek(double positionSeconds)
+    {
+        if (_pipeline != null)
+        {
+            long targetNs = (long)(positionSeconds * 1_000_000_000.0);
+            // Seek using accurate and flushing flags
+            bool success = _pipeline.Seek(
+                1.0, 
+                Gst.Format.Time, 
+                Gst.SeekFlags.Flush | Gst.SeekFlags.Accurate, 
+                Gst.SeekType.Set, 
+                targetNs, 
+                Gst.SeekType.None, 
+                0);
+            
+            if (success)
+            {
+                _positionSeconds = positionSeconds;
+                PositionChanged?.Invoke(positionSeconds);
+            }
+        }
+    }
+
+    public void UpdatePosition()
+    {
+        PollBus();
+        QueryDurationAndPosition();
+    }
+
+    private void OnNewSample(object sender, Gst.App.NewSampleArgs args)
+    {
+        var sink = (Gst.App.AppSink)sender;
+        using (var sample = sink.PullSample())
+        {
+            if (sample == null) return;
+            
+            using (var buffer = sample.Buffer)
+            {
+                if (buffer == null) return;
+                
+                var caps = sample.Caps;
+                if (caps == null || caps.IsEmpty) return;
+                
+                var s = caps.GetStructure(0);
+                if (!s.HasField("width") || !s.HasField("height")) return;
+                
+                int width = (int)s.GetValue("width");
+                int height = (int)s.GetValue("height");
+                if (width <= 0 || height <= 0) return;
+                
+                Gst.MapInfo map;
+                if (buffer.Map(out map, Gst.MapFlags.Read))
+                {
+                    try
+                    {
+                        UpdateBitmapBuffer(map.Data, (long)map.Size, width, height);
+                    }
+                    finally
+                    {
+                        buffer.Unmap(map);
+                    }
+                }
+            }
+        }
+    }
+
+    private void UpdateBitmapBuffer(byte[] srcData, long srcSize, int width, int height)
+    {
+        lock (_bitmapLock)
+        {
+            if (_bitmap == null || _bitmap.PixelSize.Width != width || _bitmap.PixelSize.Height != height)
+            {
+                // Must create WriteableBitmap on the UI thread or Dispatcher
+                Dispatcher.UIThread.Post(() =>
+                {
+                    lock (_bitmapLock)
+                    {
+                        _bitmap?.Dispose();
+                        _bitmap = new WriteableBitmap(
+                            new PixelSize(width, height),
+                            new Vector(96, 96),
+                            PixelFormat.Rgba8888,
+                            AlphaFormat.Premul);
+                    }
+                });
+                return; // Skip this frame while creating bitmap
+            }
+            
+            using (var locked = _bitmap.Lock())
+            {
+                int length = Math.Min((int)srcSize, locked.RowBytes * height);
+                System.Runtime.InteropServices.Marshal.Copy(srcData, 0, locked.Address, length);
+            }
+        }
+
+        FrameReady?.Invoke(this.Bitmap!);
+    }
+
+    public void PollBus()
+    {
+        if (_pipeline == null) return;
+
+        var bus = _pipeline.Bus;
+        Gst.Message msg;
+        while ((msg = bus.Pop()) != null)
+        {
+            try
+            {
+                switch (msg.Type)
+                {
+                    case Gst.MessageType.Eos:
+                        Pause();
+                        Seek(0);
+                        break;
+                        
+                    case Gst.MessageType.Error:
+                        msg.ParseError(out GLib.GException err, out string debug);
+                        Console.WriteLine($"GStreamer Error: {err.Message} ({debug})");
+                        break;
+                        
+                    case Gst.MessageType.StateChanged:
+                        if (msg.Src == _pipeline)
+                        {
+                            msg.ParseStateChanged(out Gst.State oldState, out Gst.State newState, out Gst.State pending);
+                            bool playing = (newState == Gst.State.Playing);
+                            if (_isPlaying != playing)
+                            {
+                                _isPlaying = playing;
+                                PlayStateChanged?.Invoke(_isPlaying);
+                            }
+                            
+                            // Query immediately when state transitions to Paused or Playing (preroll completed)
+                            if (newState == Gst.State.Paused || newState == Gst.State.Playing)
+                            {
+                                QueryDurationAndPosition();
+                            }
+                        }
+                        break;
+                        
+                    case Gst.MessageType.DurationChanged:
+                        QueryDurationAndPosition();
+                        break;
+                }
+            }
+            finally
+            {
+                msg.Dispose();
+            }
+        }
+    }
+
+    private void QueryDurationAndPosition()
+    {
+        if (_pipeline == null) return;
+
+        // Query duration
+        if (_pipeline.QueryDuration(Gst.Format.Time, out long durNs))
+        {
+            double duration = durNs / 1_000_000_000.0;
+            if (duration != _durationSeconds && duration > 0)
+            {
+                _durationSeconds = duration;
+                DurationChanged?.Invoke(_durationSeconds);
+            }
+        }
+
+        // Query position
+        if (_pipeline.QueryPosition(Gst.Format.Time, out long posNs))
+        {
+            double position = posNs / 1_000_000_000.0;
+            if (position != _positionSeconds)
+            {
+                _positionSeconds = position;
+                PositionChanged?.Invoke(_positionSeconds);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_pipeline != null)
+        {
+            _pipeline.SetState(Gst.State.Null);
+            _pipeline.Dispose();
+            _pipeline = null;
+            _appsink = null;
+        }
+        lock (_bitmapLock)
+        {
+            _bitmap?.Dispose();
+            _bitmap = null;
+        }
+    }
+}
