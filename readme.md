@@ -21,6 +21,14 @@ All three players are proof-of-concept applications, not reusable controls or Nu
 
 FFmpegPlayer also updates the picture while the slider is being dragged. The other two seek when the slider is released.
 
+## Known limitations
+
+Files that cannot be played, for example a damaged video or another file type renamed to `.avi`, are not fully handled. This is outside the scope of the proof of concept.
+
+- FFmpegPlayer rejects such a file and stays on the welcome screen.
+- GStreamerPlayer and MpvPlayer treat it as an open video: the welcome screen disappears and the play button is enabled, but there is nothing to play.
+- None of the players shows an error message in the window.
+
 ## Requirements
 
 - Windows x64

@@ -20,6 +20,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private string? _currentFilePath;
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(TogglePlayPauseCommand))]
     private bool _isVideoLoaded;
 
     [ObservableProperty]
@@ -153,7 +154,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         return $"{(int)time.TotalMinutes:D2}:{time.Seconds:D2}";
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsVideoLoaded))]
     public void TogglePlayPause()
     {
         if (!IsVideoLoaded) return;
