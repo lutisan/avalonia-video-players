@@ -28,6 +28,28 @@ public class GStreamerPlayerEngine : IDisposable
     private static extern void gst_mini_object_unref(IntPtr miniObject);
 
     private static bool _isInitialized;
+
+    /// <summary>
+    /// Makes the binding load the GStreamer libraries that are installed on Linux.
+    /// </summary>
+    /// <remarks>
+    /// The binding asks for Windows file names, for example "gstreamer-1.0-0.dll".
+    /// Linux calls the same library "libgstreamer-1.0.so.0".
+    /// </remarks>
+    private static void UseSystemLibraries()
+    {
+        NativeLibrary.SetDllImportResolver(typeof(Gst.Application).Assembly, Resolve);
+        // This class has its own import, gst_mini_object_unref
+        NativeLibrary.SetDllImportResolver(typeof(GStreamerPlayerEngine).Assembly, Resolve);
+
+        static IntPtr Resolve(string name, System.Reflection.Assembly assembly, DllImportSearchPath? path)
+        {
+            const string suffix = "-0.dll";
+            // Zero means: use the normal search
+            if (!name.EndsWith(suffix)) return IntPtr.Zero;
+            return NativeLibrary.Load($"lib{name[..^suffix.Length]}.so.0");
+        }
+    }
     
     /// <summary>
     /// Loads GStreamer. This is needed only once in the application.
@@ -36,8 +58,9 @@ public class GStreamerPlayerEngine : IDisposable
     {
         if (_isInitialized) return;
 
-        // Initialize the native GStreamer DLL resolver and paths
-        GstSharpBundle.GStreamerBundle.Initialize();
+        // Windows: use the GStreamer files of the NuGet package. Linux: use the installed GStreamer.
+        if (OperatingSystem.IsLinux()) UseSystemLibraries();
+        else GstSharpBundle.GStreamerBundle.Initialize();
 
         // Perform the GStreamer framework initialization (gst_init)
         Gst.Application.Init();

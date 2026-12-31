@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using FFmpeg.AutoGen;
 using NAudio.Wave;
 using NAudio.CoreAudioApi;
+using NAudio.Wave.Alsa;
 
 namespace FFmpegPlayer;
 
@@ -40,8 +41,9 @@ public class FFmpegPlayerEngine : IDisposable
 {
     static FFmpegPlayerEngine()
     {
-        // Dynamically locate and load native FFmpeg libraries from application folder
-        ffmpeg.RootPath = AppContext.BaseDirectory;
+        // Windows: load the FFmpeg libraries from the application folder.
+        // Linux: an empty path makes the system find the installed libraries.
+        ffmpeg.RootPath = OperatingSystem.IsLinux() ? "" : AppContext.BaseDirectory;
     }
 
     // Decoding stops when this many pictures wait for display. A decoded 1080p picture takes about 8 MB.
@@ -50,6 +52,11 @@ public class FFmpegPlayerEngine : IDisposable
     private const int MinAudioBytes = 400000;
     // If the audio is this far behind the video in the file, the gap is filled with silence
     private const double MaxAudioGapSeconds = 3;
+    // The smooth clock removes this part of its difference to the sound position at each update.
+    // A small part is enough to follow the sound, and the steps of the sound position stay invisible.
+    private const double ClockCorrection = 0.05;
+    // With a larger difference, for example after a sound dropout, the clock is set to the sound position
+    private const double MaxClockErrorSeconds = 0.1;
     // Compensates rounding when a seek target is compared with the time of a frame
     private const double SeekToleranceSeconds = 0.001;
 
@@ -67,12 +74,18 @@ public class FFmpegPlayerEngine : IDisposable
     private int _audioStreamIndex = -1;
 
     // Audio Output (NAudio)
-    private WasapiOut? _wasapiOut;
+    private IWavePlayer? _audioOutput;
     private BufferedWaveProvider? _bufferedWaveProvider;
     // Audio bytes given to NAudio since the last seek, and the video time in seconds where counting started.
     // Together with the bytes still waiting in the buffer, they give the playback time.
     private long _totalBytesWritten;
     private double _audioClockOffset;
+
+    // The smooth clock: its last time and the time since then (see SmoothSoundPosition)
+    private double _smoothClockSeconds;
+    private readonly Stopwatch _sinceLastClockUpdate = new();
+    // Playback was started, so the smooth clock must begin at the current sound position
+    private volatile bool _restartSmoothClock;
 
     // Video Output queue
     private readonly ConcurrentQueue<VideoFrame> _videoFrames = new();
@@ -358,27 +371,38 @@ public class FFmpegPlayerEngine : IDisposable
     }
 
     /// <summary>
+    /// Creates the sound output of the operating system: WASAPI on Windows, ALSA on Linux.
+    /// </summary>
+    /// <returns>The output for the default sound device.</returns>
+    private static IWavePlayer CreateAudioOutput()
+    {
+        // Shared mode with a delay of 100 ms
+        if (OperatingSystem.IsWindows()) return new WasapiOut(AudioClientShareMode.Shared, 100);
+        if (OperatingSystem.IsLinux()) return new AlsaOut();
+        throw new PlatformNotSupportedException("Sound output is supported only on Windows and Linux.");
+    }
+
+    /// <summary>
     /// Prepares the default sound device. Without one, the video plays silently.
     /// </summary>
     private void OpenAudioDevice()
     {
         try
         {
-            // Initialize NAudio WasapiOut Device in shared mode for low latency
-            _wasapiOut = new WasapiOut(AudioClientShareMode.Shared, 100);
-            _bufferedWaveProvider = new BufferedWaveProvider(new WaveFormat(44100, 16, 2))
+            _audioOutput = CreateAudioOutput();
+            // Room for 6 seconds of sound (about 1 MB)
+            _bufferedWaveProvider = new BufferedWaveProvider(new WaveFormat(44100, 16, 2), TimeSpan.FromSeconds(6))
             {
-                BufferLength = 1024 * 1024,
                 DiscardOnBufferOverflow = true
             };
-            _wasapiOut.Init(_bufferedWaveProvider);
+            _audioOutput.Init(_bufferedWaveProvider);
         }
         catch (Exception ex)
         {
             // For example, the computer has no sound device. Play the video without sound;
             // the stopwatch is the clock then.
-            _wasapiOut?.Dispose();
-            _wasapiOut = null;
+            _audioOutput?.Dispose();
+            _audioOutput = null;
             _bufferedWaveProvider = null;
             ErrorOccurred?.Invoke($"The video plays without sound. {ex.Message}");
         }
@@ -395,10 +419,11 @@ public class FFmpegPlayerEngine : IDisposable
             _wasPlayingBeforeSeek = false;
             if (!_isPlaying)
             {
+                _restartSmoothClock = true;
                 _isPlaying = true;
-                if (_wasapiOut != null)
+                if (_audioOutput != null)
                 {
-                    _wasapiOut.Play();
+                    _audioOutput.Play();
                 }
                 else
                 {
@@ -419,9 +444,9 @@ public class FFmpegPlayerEngine : IDisposable
             if (_isPlaying)
             {
                 _isPlaying = false;
-                if (_wasapiOut != null)
+                if (_audioOutput != null)
                 {
-                    _wasapiOut.Pause();
+                    _audioOutput.Pause();
                 }
                 else
                 {
@@ -527,11 +552,11 @@ public class FFmpegPlayerEngine : IDisposable
     /// <returns>The position in seconds, not more than the duration.</returns>
     public double GetPlaybackTime()
     {
-        if (_audioStreamIndex != -1 && _bufferedWaveProvider != null && _wasapiOut != null && _wasapiOut.PlaybackState == PlaybackState.Playing)
+        if (_audioStreamIndex != -1 && _bufferedWaveProvider != null && _audioOutput != null && _audioOutput.PlaybackState == PlaybackState.Playing)
         {
             // Calculate playback time based on total bytes written to the wave provider minus the buffered bytes remaining
             double time = _audioClockOffset + (double)(_totalBytesWritten - _bufferedWaveProvider.BufferedBytes) / _bufferedWaveProvider.WaveFormat.AverageBytesPerSecond;
-            return Math.Min(time, _durationSeconds);
+            return Math.Min(SmoothSoundPosition(time), _durationSeconds);
         }
         else
         {
@@ -540,6 +565,41 @@ public class FFmpegPlayerEngine : IDisposable
             double time = _audioClockOffset + elapsed;
             return Math.Min(time, _durationSeconds);
         }
+    }
+
+    /// <summary>
+    /// Turns the sound position into a clock that runs evenly.
+    /// </summary>
+    /// <remarks>
+    /// The sound device takes the audio in blocks, so the sound position moves in steps (23 ms with ALSA).
+    /// A picture at 60 FPS is shown for 17 ms only, so many pictures would be skipped.
+    /// This clock runs with the stopwatch between the steps and slowly follows the sound position.
+    /// </remarks>
+    /// <param name="soundPosition">The sound position in seconds.</param>
+    /// <returns>The smooth position in seconds. It never goes back during playback.</returns>
+    private double SmoothSoundPosition(double soundPosition)
+    {
+        double time = _smoothClockSeconds + _sinceLastClockUpdate.Elapsed.TotalSeconds;
+        _sinceLastClockUpdate.Restart();
+        double error = soundPosition - time;
+
+        if (_restartSmoothClock)
+        {
+            _restartSmoothClock = false;
+            time = soundPosition;
+        }
+        else if (Math.Abs(error) > MaxClockErrorSeconds)
+        {
+            // If the sound stopped, the clock waits for it
+            time = Math.Max(soundPosition, _smoothClockSeconds);
+        }
+        else
+        {
+            time += error * ClockCorrection;
+        }
+
+        _smoothClockSeconds = time;
+        return time;
     }
 
     /// <summary>
@@ -978,11 +1038,11 @@ public class FFmpegPlayerEngine : IDisposable
         _isSeeking = false;
 
         // Clean NAudio
-        if (_wasapiOut != null)
+        if (_audioOutput != null)
         {
-            _wasapiOut.Stop();
-            _wasapiOut.Dispose();
-            _wasapiOut = null;
+            _audioOutput.Stop();
+            _audioOutput.Dispose();
+            _audioOutput = null;
         }
         _bufferedWaveProvider = null;
         _totalBytesWritten = 0;

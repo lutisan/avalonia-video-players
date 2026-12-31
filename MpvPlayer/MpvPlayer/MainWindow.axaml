@@ -25,8 +25,8 @@
                     <Button Classes="openVideo" Content="Open Video File" Click="OpenButton_Click" HorizontalAlignment="Center" />
                 </StackPanel>
 
-                <!-- Video View -->
-                <mpv:MpvView Name="MpvVideoView" MpvContext="{Binding MpvContext}" Renderer="Auto"
+                <!-- Video View. On Linux, Auto means OpenGL, which can show a black picture or freeze. -->
+                <mpv:MpvView Name="MpvVideoView" MpvContext="{Binding MpvContext}" Renderer="{OnPlatform Default=Auto, Linux=Software}"
                              IsVisible="{Binding IsVideoLoaded}"
                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
             </Panel>
