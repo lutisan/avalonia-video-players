@@ -23,7 +23,8 @@
     <PackageReference Include="NAudio.Alsa" Version="3.4.0" />
   </ItemGroup>
 
-  <ItemGroup>
+  <!-- Only for Windows builds. Linux uses the libraries of the system. -->
+  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))">
     <None Update="avcodec-*.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

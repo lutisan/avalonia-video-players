@@ -25,8 +25,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly DispatcherTimer _timer;
     // The time since the window was drawn. The timer does nothing while the window is drawn regularly.
     private readonly Stopwatch _sinceWindowDrawn = Stopwatch.StartNew();
-    // The bitmap that is not shown now. The next picture is copied to it.
+    // Three bitmaps are used in turn: VideoSource is shown, and the next picture is copied to this one
     private WriteableBitmap? _nextBitmap;
+    // The bitmap that was shown before VideoSource. Avalonia draws in another thread and can still use it.
+    private WriteableBitmap? _previousBitmap;
     // True while the engine changes Position. Without it, each position update during playback
     // would look like a slider movement by the user and start a seek.
     private bool _isUpdatingPositionFromEngine;
@@ -192,9 +194,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             // The engine fills the buffer with a later frame, so do not use it after this line
             _engine.ReturnFrameBuffer(frameData);
 
-            // Show the new bitmap and use the old one for the next picture. With only one bitmap,
-            // the next picture could replace this one before Avalonia has drawn it.
-            (VideoSource, _nextBitmap) = (_nextBitmap, VideoSource);
+            // Show the new bitmap. The next picture must not go to the bitmap that was shown until now:
+            // Avalonia could still draw it, and the window would show the pictures in the wrong order.
+            (VideoSource, _previousBitmap, _nextBitmap) = (_nextBitmap, VideoSource, _previousBitmap);
         });
     }
 
@@ -313,6 +315,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         oldPicture?.Dispose();
         _nextBitmap?.Dispose();
         _nextBitmap = null;
+        _previousBitmap?.Dispose();
+        _previousBitmap = null;
     }
 
     /// <summary>
@@ -325,5 +329,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         VideoSource?.Dispose();
         _nextBitmap?.Dispose();
         _nextBitmap = null;
+        _previousBitmap?.Dispose();
+        _previousBitmap = null;
     }
 }
