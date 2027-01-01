@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "GStreamerPlayer": {
+      "commandName": "Project"
+    },
+    "WSL Ubuntu 26.04": {
+      "commandName": "WSL",
+      "distributionName": "Ubuntu-26.04"
+    }
+  }
+}

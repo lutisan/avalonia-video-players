@@ -112,6 +112,88 @@ dotnet run --project MpvPlayer/MpvPlayer
 
 The first start of GStreamerPlayer takes longer, because GStreamer scans its plugins. It can also print the warning `External plugin loader failed`; the application still starts.
 
+### 4. Run the Linux version on Windows (WSL)
+
+[WSL 2](https://learn.microsoft.com/windows/wsl/install) shows Linux windows on the Windows desktop, so you can try the Linux version without another computer. All commands in this section are for PowerShell, in the folder of the solution.
+
+Install Ubuntu 26.04 and start it. The first start asks for a new user name and password:
+
+```powershell
+wsl --install -d Ubuntu-26.04
+wsl -d Ubuntu-26.04
+```
+
+`wsl --list --verbose` shows the installed systems and their exact names. In Ubuntu, install the libraries from [Linux](#linux) and the libraries of the Avalonia window. The .NET SDK is not needed there, because the next step builds on Windows. Type `exit` to go back to PowerShell.
+
+Build a player for Linux, for example FFmpegPlayer. The build contains .NET:
+
+```powershell
+dotnet publish FFmpegPlayer/FFmpegPlayer -c Release -r linux-x64 --self-contained -o bin/linux/FFmpegPlayer
+```
+
+Start it in Ubuntu:
+
+```powershell
+wsl -d Ubuntu-26.04 -- ./bin/linux/FFmpegPlayer/FFmpegPlayer
+```
+
+For the other players, replace `FFmpegPlayer` everywhere with `GStreamerPlayer` or `MpvPlayer`. In the file dialog, the Windows drive `C:` is the folder `/mnt/c`. [TestVideos](TestVideos/) contains short videos for testing.
+
+WSL sends the picture and the sound to Windows through a remote connection. This can add a delay, so check the smoothness and the synchronization on a real Linux computer.
+
+`wsl --terminate Ubuntu-26.04` stops Ubuntu.
+
+#### Start from Visual Studio
+
+Each player has the launch profile `WSL Ubuntu 26.04` in `Properties/launchSettings.json`. It needs:
+
+- The component **.NET Debugging with WSL** (Visual Studio Installer, tab **Individual components**)
+- The .NET runtime in Ubuntu: `sudo apt install dotnet-runtime-10.0`
+
+Then set the player as the startup project and select the profile in the list next to the start button. The next section describes the file.
+
+### 5. Configure the start (launchSettings.json)
+
+Each player has its own `Properties/launchSettings.json`. The file is only for development: it tells Visual Studio and `dotnet run` how to start the player. It is not part of the published application. This is the file of FFmpegPlayer:
+
+```json
+{
+  "profiles": {
+    "FFmpegPlayer": {
+      "commandName": "Project"
+    },
+    "WSL Ubuntu 26.04": {
+      "commandName": "WSL",
+      "distributionName": "Ubuntu-26.04"
+    }
+  }
+}
+```
+
+Each entry in `profiles` is one start profile. Its name is only the text in the list next to the start button, so you can change it.
+
+| Profile | `commandName` | Starts the player |
+| --- | --- | --- |
+| `FFmpegPlayer` | `Project` | On the system where you build it: Windows in Visual Studio on Windows, Linux with `dotnet run` on a Linux computer |
+| `WSL Ubuntu 26.04` | `WSL` | In Linux on the same Windows computer, only from Visual Studio |
+
+**Windows:** select the profile with the name of the player. It needs no more settings.
+
+**Linux (WSL):** select `WSL Ubuntu 26.04`. `distributionName` is the name of the Linux system from `wsl --list --verbose`. Change it to use another system. With an empty name (`""`), Visual Studio uses the default system of WSL.
+
+You can add these settings to a profile:
+
+| Setting | Purpose |
+| --- | --- |
+| `environmentVariables` | Environment variables for the player, for example `{ "GST_DEBUG": "3" }` for more log messages from GStreamer |
+| `workingDirectory` | The folder where the player starts. In a WSL profile, this is a Linux path, for example `/mnt/c/Videos` |
+
+[Microsoft's documentation](https://learn.microsoft.com/visualstudio/debugger/debug-dotnet-core-in-wsl-2) lists all settings of a WSL profile.
+
+Visual Studio saves the selected profile for each project separately, in the `.csproj.user` file, which is not in Git. After you change the startup project, check the profile again. The title of a Linux window ends with the name of the system, for example `(Ubuntu-26.04)`.
+
+`dotnet run` does not support WSL profiles. To start the Linux version without Visual Studio, use the commands from [section 4](#4-run-the-linux-version-on-windows-wsl).
+
 ## Project structure
 
 Each application has the same main files:
