@@ -117,6 +117,8 @@ public class FFmpegPlayerEngine : IDisposable
     private string? _currentFilePath;
     private double _durationSeconds;
     private double _positionSeconds;
+    // A file was opened and none of its pictures was shown yet
+    private bool _isFirstPicture;
 
     // Seek / drag refinement states
     // True from the start of a seek until the target frame is found
@@ -226,6 +228,7 @@ public class FFmpegPlayerEngine : IDisposable
         _durationSeconds = 0;
         _positionSeconds = 0;
         _isPlaying = false;
+        _isFirstPicture = true;
 
         // Move the slider back to the start before the duration of the new file arrives.
         // Otherwise the slider keeps the position of the previous file.
@@ -520,6 +523,7 @@ public class FFmpegPlayerEngine : IDisposable
         {
             _isSeeking = true;
             _seekTargetSeconds = seekTimeSeconds;
+            _isFirstPicture = false; // The seek shows its own picture
 
             // Clear queues & buffers
             ClearVideoQueues();
@@ -644,8 +648,10 @@ public class FFmpegPlayerEngine : IDisposable
                 continue;
             }
 
-            // 2. Render frames whose presentation time is reached
-            if (frame.PresentationTimeSeconds <= pictureTime)
+            // 2. Render frames whose presentation time is reached.
+            // The first picture of a file is always shown. It can start later than 0, and the clock of a paused video
+            // does not reach it, so the window would keep the picture of the previous file.
+            if (_isFirstPicture || frame.PresentationTimeSeconds <= pictureTime)
             {
                 _videoFrames.TryDequeue(out frame);
 
@@ -660,6 +666,7 @@ public class FFmpegPlayerEngine : IDisposable
                 }
 
                 // Fire event to copy frame data onto WriteableBitmap and render in UI
+                _isFirstPicture = false;
                 VideoFrameDecoded?.Invoke(frame.Data);
                 break;
             }
