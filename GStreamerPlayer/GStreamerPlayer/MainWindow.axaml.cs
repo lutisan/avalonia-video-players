@@ -74,6 +74,13 @@ public partial class MainWindow : Window
     {
         if (ViewModel == null) return;
 
+        string[] patterns = ["*.mp4", "*.mkv", "*.avi", "*.mov", "*.webm"];
+        if (OperatingSystem.IsLinux())
+        {
+            // Linux file dialogs treat "*.mp4" and "*.MP4" as different patterns. Windows ignores the case.
+            patterns = [.. patterns, .. patterns.Select(pattern => pattern.ToUpperInvariant())];
+        }
+
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Open Video File",
@@ -82,7 +89,7 @@ public partial class MainWindow : Window
             {
                 new FilePickerFileType("Video Files")
                 {
-                    Patterns = new[] { "*.mp4", "*.mkv", "*.avi", "*.mov", "*.webm" }
+                    Patterns = patterns
                 }
             }
         });

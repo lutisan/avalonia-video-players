@@ -27,7 +27,41 @@ public class GStreamerPlayerEngine : IDisposable
     [DllImport("gstreamer-1.0-0.dll")]
     private static extern void gst_mini_object_unref(IntPtr miniObject);
 
+    // Windows only: ask for a finer system timer and give it back. Every begin needs one end with the same value.
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint milliseconds);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint milliseconds);
+
+    // The sound output of GStreamer on Windows (wasapi2sink) has a buffer of 200 ms, but reports no delay.
+    // Without a correction, the sound is heard about 180 ms after its picture (measured with GStreamer 1.24.3).
+    // Measure this again after an update of the package.
+    private const long WindowsSoundDelayNanoseconds = 180_000_000;
+
     private static bool _isInitialized;
+
+    /// <summary>
+    /// Makes the binding load the GStreamer libraries that are installed on Linux.
+    /// </summary>
+    /// <remarks>
+    /// The binding asks for Windows file names, for example "gstreamer-1.0-0.dll".
+    /// Linux calls the same library "libgstreamer-1.0.so.0".
+    /// </remarks>
+    private static void UseSystemLibraries()
+    {
+        NativeLibrary.SetDllImportResolver(typeof(Gst.Application).Assembly, Resolve);
+        // This class has its own import, gst_mini_object_unref
+        NativeLibrary.SetDllImportResolver(typeof(GStreamerPlayerEngine).Assembly, Resolve);
+
+        static IntPtr Resolve(string name, System.Reflection.Assembly assembly, DllImportSearchPath? path)
+        {
+            const string suffix = "-0.dll";
+            // Zero means: use the normal search
+            if (!name.EndsWith(suffix)) return IntPtr.Zero;
+            return NativeLibrary.Load($"lib{name[..^suffix.Length]}.so.0");
+        }
+    }
     
     /// <summary>
     /// Loads GStreamer. This is needed only once in the application.
@@ -36,8 +70,9 @@ public class GStreamerPlayerEngine : IDisposable
     {
         if (_isInitialized) return;
 
-        // Initialize the native GStreamer DLL resolver and paths
-        GstSharpBundle.GStreamerBundle.Initialize();
+        // Windows: use the GStreamer files of the NuGet package. Linux: use the installed GStreamer.
+        if (OperatingSystem.IsLinux()) UseSystemLibraries();
+        else GstSharpBundle.GStreamerBundle.Initialize();
 
         // Perform the GStreamer framework initialization (gst_init)
         Gst.Application.Init();
@@ -55,6 +90,7 @@ public class GStreamerPlayerEngine : IDisposable
     // Protects _bitmap: the streaming thread writes to it while the UI thread can replace or dispose it
     private readonly object _bitmapLock = new object();
     private bool _isPlaying;
+    private bool _isFineTimerOn;
     private double _durationSeconds;
     private double _positionSeconds;
     private string? _currentFilePath;
@@ -156,6 +192,7 @@ public class GStreamerPlayerEngine : IDisposable
         _durationSeconds = 0;
         _positionSeconds = 0;
         _isPlaying = false;
+        UseFineTimer(false);
 
         // Move the slider back to the start before the duration of the new file arrives.
         // Otherwise the slider keeps the position of the previous file.
@@ -200,6 +237,13 @@ public class GStreamerPlayerEngine : IDisposable
         bin.AddPad(ghostPad);
 
         _pipeline.SetProperty("video-sink", new GLib.Value(bin));
+
+        // A positive value shows the pictures later. Linux uses another sound output, which reports its delay.
+        if (OperatingSystem.IsWindows())
+        {
+            _pipeline.SetProperty("av-offset", new GLib.Value(WindowsSoundDelayNanoseconds));
+        }
+
         _appsink = sink;
 
         // Start in Paused state (preroll)
@@ -215,6 +259,7 @@ public class GStreamerPlayerEngine : IDisposable
         {
             _pipeline.SetState(Gst.State.Playing);
             _isPlaying = true;
+            UseFineTimer(true);
             PlayStateChanged?.Invoke(true);
         }
     }
@@ -228,8 +273,27 @@ public class GStreamerPlayerEngine : IDisposable
         {
             _pipeline.SetState(Gst.State.Paused);
             _isPlaying = false;
+            UseFineTimer(false);
             PlayStateChanged?.Invoke(false);
         }
+    }
+
+    /// <summary>
+    /// Asks Windows for a timer of 1 ms, or gives it back. Does nothing on Linux.
+    /// </summary>
+    /// <remarks>
+    /// GStreamer waits until it is time for the next picture. Without this, Windows ends a wait only about
+    /// every 16 ms, so two pictures of a 60 FPS video often arrive together and only the second one is seen.
+    /// The finer timer needs a little more power, so it is used only during playback.
+    /// </remarks>
+    /// <param name="on">True during playback.</param>
+    private void UseFineTimer(bool on)
+    {
+        if (!OperatingSystem.IsWindows() || on == _isFineTimerOn) return;
+
+        if (on) timeBeginPeriod(1);
+        else timeEndPeriod(1);
+        _isFineTimerOn = on;
     }
 
     /// <summary>
@@ -432,6 +496,7 @@ public class GStreamerPlayerEngine : IDisposable
                             if (_isPlaying != playing)
                             {
                                 _isPlaying = playing;
+                                UseFineTimer(playing);
                                 PlayStateChanged?.Invoke(_isPlaying);
                             }
                             
@@ -490,6 +555,8 @@ public class GStreamerPlayerEngine : IDisposable
     /// </summary>
     public void Dispose()
     {
+        UseFineTimer(false);
+
         if (_pipeline != null)
         {
             _pipeline.SetState(Gst.State.Null);

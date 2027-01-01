@@ -18,7 +18,9 @@
     </PackageReference>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="GstSharpBundle" Version="1.24.3-preview6" />
-    <PackageReference Include="GstSharpBundle.Windows.X64" Version="1.24.3-preview6" />
+    <!-- The Windows files of GStreamer (273 MB). Linux uses the installed GStreamer instead. -->
+    <PackageReference Include="GstSharpBundle.Windows.X64" Version="1.24.3-preview6"
+                      Condition="$(RuntimeIdentifier.StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\PlayerStyles\PlayerStyles.csproj" />

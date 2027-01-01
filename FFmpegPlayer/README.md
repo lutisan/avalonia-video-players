@@ -9,22 +9,26 @@ The goal of this PoC is to achieve smooth, frame-accurate seeking and reliable A
 ## Architecture & Implementation Details
 
 ### 1. Audio Playback
-- **Device Backend**: Utilizes `NAudio.Wave.WasapiOut` in shared mode (`AudioClientShareMode.Shared`) with a low latency buffer (100ms). WASAPI provides a much more stable and predictable playback clock compared to legacy `WaveOutEvent`.
+- **Device Backend (Windows)**: Utilizes `NAudio.Wave.WasapiOut` in shared mode (`AudioClientShareMode.Shared`) with a low latency buffer (100ms). WASAPI provides a much more stable and predictable playback clock compared to legacy `WaveOutEvent`.
+- **Device Backend (Linux)**: Utilizes `AlsaOut` from `NAudio.Alsa` with the default ALSA device.
 - **Audio Resampler**: Uses FFmpeg's `SwrContext` (`swr_convert`) to convert raw decoded audio samples of any format to standard **16-bit PCM Stereo at 44.1kHz**, which is then fed into NAudio's `BufferedWaveProvider`.
 
 ### 2. Video Rendering
 - **Surface**: Renders directly inside the main Avalonia visual tree via an `Image` control bound to a `WriteableBitmap`.
 - **Color Conversion**: Uses FFmpeg's `SwsContext` (`sws_scale`) to convert decoded video frames (YUV420p, NV12, etc.) to **BGRA** format. The colour standard comes from the file; without this information, HD video uses BT.709 and smaller video BT.601.
-- **UI Thread Update**: When a video frame is decoded, the raw BGRA buffer is copied directly to the `WriteableBitmap` surface via `Marshal.Copy` in a `WriteableBitmap.Lock()` block, marshaled safely to the UI thread using `Dispatcher.UIThread.Post`. To trigger a redraw in Avalonia, the bitmap reference is momentarily toggled (`null` and back).
+- **UI Thread Update**: When a video frame is decoded, the raw BGRA buffer is copied directly to the `WriteableBitmap` surface via `Marshal.Copy` in a `WriteableBitmap.Lock()` block, marshaled safely to the UI thread using `Dispatcher.UIThread.Post`. Three bitmaps are used in turn: the one that is shown, the one shown before it, and one for the next frame. Avalonia draws in another thread and can still use the previous bitmap. With only two, some frames of a 60 FPS video were shown in the wrong order.
 
 ### 3. Audio/Video Synchronization
 - **Master Clock**: Audio acts as the master clock. Playback time is computed as:
-  $$PlaybackTime = AudioClockOffset + \frac{TotalBytesWritten - BufferedBytes}{AverageBytesPerSecond}$$
+  $$PlaybackTime = AudioClockOffset + \frac{TotalBytesWritten - BufferedBytes}{AverageBytesPerSecond} - DeviceDelay$$
+- **Device Delay**: The sound device plays the audio about 0.1 seconds after it takes it. NAudio reports this delay (`IWaveLatency.CurrentLatency`) on Windows and Linux. After the end of the file, one second of silence is added, so the clock reaches the end of the video.
+- **Picture Delay**: A frame is on the screen about 30 to 55 ms after it is chosen. During playback, frames are therefore chosen 40 ms earlier (`PictureDelaySeconds`).
+- **Smooth Clock**: The sound device takes the audio in blocks, so this time moves in steps (23 ms with ALSA). A stopwatch fills the gaps between the steps and slowly follows the audio. Without it, many pictures of a 60 FPS video would be skipped.
 - **No Sound Device**: The video plays without sound and uses a stopwatch as the clock, like a file without audio.
 - **Video Sync Logic**:
-  - The UI runs a high-precision `DispatcherTimer` at a 15ms interval (approx. 60 FPS) calling `UpdateSync()`.
+  - During playback, `UpdateSync()` is called each time before Avalonia draws the window (`RequestAnimationFrame`). A `DispatcherTimer` with a 15ms interval calls it while the window is not drawn regularly, for example when the video is paused or the window is minimized.
   - It checks the thread-safe `ConcurrentQueue` of video frames.
-  - Video frames with a Presentation Time Stamp (PTS) older than the master clock are popped and rendered.
+  - Video frames whose Presentation Time Stamp (PTS) is reached by the master clock are popped and rendered.
   - **Frame Dropping**: If multiple frames are ready in the queue, late frames are automatically discarded to keep up with the master clock, preventing video drift.
 
 ### 4. Backpressure & Queue Control
@@ -54,10 +58,11 @@ To avoid desynchronization or fast-forward catchup after seeking, the player imp
 - .NET 10.0 SDK
 
 ### Run Instructions
-1. Run the native setup script in PowerShell to download and place the required unmanaged FFmpeg DLLs:
+1. **Windows**: Run the native setup script in PowerShell to download and place the required unmanaged FFmpeg DLLs:
    ```powershell
    ./setup_native.ps1
    ```
+   **Linux**: Install FFmpeg 8 and the ALSA libraries from the packages of the system, see [Linux setup](../readme.md#linux).
 2. Build the solution:
    ```bash
    dotnet build FFmpegPlayer/FFmpegPlayer.csproj

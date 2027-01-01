@@ -19,12 +19,12 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="HanumanInstitute.LibMpv" Version="0.10.1" />
     <PackageReference Include="HanumanInstitute.LibMpv.Avalonia" Version="0.10.1" />
+    <!-- Needed by LibMpv.Avalonia. Its default version 12.0.1 has a revoked certificate, so NuGet on Linux rejects it. -->
+    <PackageReference Include="ReactiveUI.Avalonia" Version="12.0.2" />
   </ItemGroup>
-  <ItemGroup>
+  <!-- Only for Windows builds. Linux uses the libraries of the system. -->
+  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))">
     <None Update="libmpv-2.dll">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
-    <None Update="mpv-2.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

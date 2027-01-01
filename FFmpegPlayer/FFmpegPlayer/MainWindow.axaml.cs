@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -13,6 +14,8 @@ namespace FFmpegPlayer;
 public partial class MainWindow : Window
 {
     private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
+    // True while the window waits for the next call of OnBeforeDrawing
+    private bool _isDrawingRequested;
 
     /// <summary>
     /// Creates the window and its view model, and connects the position slider.
@@ -23,11 +26,35 @@ public partial class MainWindow : Window
 
         var vm = new MainWindowViewModel();
         DataContext = vm;
+        vm.PropertyChanged += (s, e) =>
+        {
+            if (e.PropertyName == nameof(MainWindowViewModel.IsPlaying)) RequestDrawing();
+        };
 
         // Register custom event handlers for Slider to handle manual seeking correctly
         // Tunnel: the seek must start before the slider changes its value
         PositionSlider.AddHandler(PointerPressedEvent, Slider_PointerPressed, RoutingStrategies.Tunnel, true);
         PositionSlider.AddHandler(PointerReleasedEvent, Slider_PointerReleased, RoutingStrategies.Bubble, true);
+    }
+
+    /// <summary>
+    /// Asks for a call of <see cref="OnBeforeDrawing"/> while the video is playing.
+    /// </summary>
+    private void RequestDrawing()
+    {
+        if (_isDrawingRequested || ViewModel?.IsPlaying != true) return;
+        _isDrawingRequested = true;
+        RequestAnimationFrame(OnBeforeDrawing);
+    }
+
+    /// <summary>
+    /// Avalonia is about to draw the window: show the next picture and ask for the next call.
+    /// </summary>
+    private void OnBeforeDrawing(TimeSpan time)
+    {
+        _isDrawingRequested = false;
+        ViewModel?.UpdateBeforeDrawing();
+        RequestDrawing();
     }
 
     /// <summary>
@@ -53,6 +80,13 @@ public partial class MainWindow : Window
     {
         if (ViewModel == null) return;
 
+        string[] patterns = ["*.mp4", "*.mkv", "*.avi", "*.mov", "*.webm"];
+        if (OperatingSystem.IsLinux())
+        {
+            // Linux file dialogs treat "*.mp4" and "*.MP4" as different patterns. Windows ignores the case.
+            patterns = [.. patterns, .. patterns.Select(pattern => pattern.ToUpperInvariant())];
+        }
+
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Open Video File",
@@ -61,7 +95,7 @@ public partial class MainWindow : Window
             {
                 new FilePickerFileType("Video Files")
                 {
-                    Patterns = new[] { "*.mp4", "*.mkv", "*.avi", "*.mov", "*.webm" }
+                    Patterns = patterns
                 }
             }
         });

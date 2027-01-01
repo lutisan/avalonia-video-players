@@ -1,5 +1,6 @@
 using Avalonia;
 using System;
+using System.Runtime.InteropServices;
 
 namespace MpvPlayer;
 
@@ -18,8 +19,19 @@ class Program
     /// </remarks>
     /// <param name="args">Command line arguments. They are only passed to Avalonia.</param>
     [STAThread]
-    public static void Main(string[] args) => BuildAvaloniaApp()
-        .StartWithClassicDesktopLifetime(args);
+    public static void Main(string[] args)
+    {
+        // libmpv does not start if the system language uses a decimal comma
+        if (OperatingSystem.IsLinux()) setlocale(LcNumeric, "C");
+
+        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+    }
+
+    // The number of LC_NUMERIC in the C library of Linux
+    private const int LcNumeric = 1;
+
+    [DllImport("libc")]
+    private static extern IntPtr setlocale(int category, string locale);
 
     /// <summary>
     /// Avalonia configuration, don't remove; also used by visual designer.

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -22,6 +23,12 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly FFmpegPlayerEngine _engine;
     private readonly DispatcherTimer _timer;
+    // The time since the window was drawn. The timer does nothing while the window is drawn regularly.
+    private readonly Stopwatch _sinceWindowDrawn = Stopwatch.StartNew();
+    // Three bitmaps are used in turn: VideoSource is shown, and the next picture is copied to this one
+    private WriteableBitmap? _nextBitmap;
+    // The bitmap that was shown before VideoSource. Avalonia draws in another thread and can still use it.
+    private WriteableBitmap? _previousBitmap;
     // True while the engine changes Position. Without it, each position update during playback
     // would look like a slider movement by the user and start a seek.
     private bool _isUpdatingPositionFromEngine;
@@ -92,15 +99,33 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _engine.ErrorOccurred += OnErrorOccurred;
         _engine.VideoFrameDecoded += OnVideoFrameDecoded;
 
-        // Timer for position updates and frame rendering synchronization (approx 60 FPS)
+        // Timer for position updates and pictures while the window is not drawn regularly,
+        // for example when the video is paused or the window is minimized
         _timer = new DispatcherTimer(DispatcherPriority.Render)
         {
             Interval = TimeSpan.FromMilliseconds(15)
         };
         _timer.Tick += (s, e) =>
         {
-            _engine.UpdateSync();
+            if (_sinceWindowDrawn.ElapsedMilliseconds > 100)
+            {
+                _engine.UpdateSync();
+            }
         };
+    }
+
+    /// <summary>
+    /// Shows the next picture if it is due. The window calls it each time before it is drawn.
+    /// </summary>
+    /// <remarks>
+    /// The timer alone is not enough for 60 FPS. It does not run in step with the screen,
+    /// so sometimes two pictures would arrive before the window is drawn and one would be lost.
+    /// </remarks>
+    public void UpdateBeforeDrawing()
+    {
+        if (!IsVideoLoaded) return;
+        _sinceWindowDrawn.Restart();
+        _engine.UpdateSync();
     }
 
     private void OnEnginePositionChanged(double seconds)
@@ -152,28 +177,26 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             if (frameData.Length != width * height * 4) return;
 
             // Initialize or recreate WriteableBitmap if dimensions mismatch
-            if (VideoSource == null || VideoSource.Size.Width != width || VideoSource.Size.Height != height)
+            if (_nextBitmap == null || _nextBitmap.Size.Width != width || _nextBitmap.Size.Height != height)
             {
-                VideoSource?.Dispose();
-                VideoSource = new WriteableBitmap(
+                _nextBitmap?.Dispose();
+                _nextBitmap = new WriteableBitmap(
                     new PixelSize(width, height),
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Premul);
             }
 
-            using (var locked = VideoSource.Lock())
+            using (var locked = _nextBitmap.Lock())
             {
                 Marshal.Copy(frameData, 0, locked.Address, frameData.Length);
             }
             // The engine fills the buffer with a later frame, so do not use it after this line
             _engine.ReturnFrameBuffer(frameData);
 
-            // Trigger UI update. Avalonia redraws the image only when the property changes,
-            // but the bitmap object is the same, so set it to null and back.
-            var temp = VideoSource;
-            VideoSource = null;
-            VideoSource = temp;
+            // Show the new bitmap. The next picture must not go to the bitmap that was shown until now:
+            // Avalonia could still draw it, and the window would show the pictures in the wrong order.
+            (VideoSource, _previousBitmap, _nextBitmap) = (_nextBitmap, VideoSource, _previousBitmap);
         });
     }
 
@@ -290,6 +313,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         var oldPicture = VideoSource;
         VideoSource = null;
         oldPicture?.Dispose();
+        _nextBitmap?.Dispose();
+        _nextBitmap = null;
+        _previousBitmap?.Dispose();
+        _previousBitmap = null;
     }
 
     /// <summary>
@@ -300,5 +327,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _timer.Stop();
         _engine.Dispose();
         VideoSource?.Dispose();
+        _nextBitmap?.Dispose();
+        _nextBitmap = null;
+        _previousBitmap?.Dispose();
+        _previousBitmap = null;
     }
 }
