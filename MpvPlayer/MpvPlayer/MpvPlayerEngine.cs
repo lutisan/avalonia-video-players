@@ -86,6 +86,14 @@ public class MpvPlayerEngine : IDisposable
         // It is set by name, because MpvContext.KeepOpen.Set has no effect in LibMpv 0.10.1.
         _mpv.SetPropertyString("keep-open", "yes");
 
+        if (OperatingSystem.IsLinux())
+        {
+            // mpv opens the sound output again for each file and tries PipeWire first. If PipeWire is not running,
+            // mpv 0.41 sometimes hangs while it closes that attempt, and the window freezes with it.
+            // PulseAudio first avoids this. Computers with PipeWire usually provide PulseAudio too.
+            _mpv.SetPropertyString("ao", "pulse,pipewire,alsa");
+        }
+
         _mpv.EndFile += OnEndFile;
     }
 
